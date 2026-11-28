@@ -751,7 +751,7 @@ function settingsCard(v) {
     <div class="label">Question packs</div>
     <div class="chips">${Object.entries(PACKS).map(([k, p]) => `<button class="chip ${st.packs.includes(k) ? 'on' : ''}" data-a="pack" data-k="${k}">${p.emoji} ${p.name}</button>`).join('')}</div>
     <details class="custom" ${st.custom.length ? 'open' : ''}><summary>✏️ Your own questions${st.custom.length ? ` (${st.custom.length})` : ''}</summary>
-      <p class="tag">Inside jokes work best. Write two questions that are close enough that the imposter can blend in.</p>
+      <p class="tag">Inside jokes work best. Make the two questions point at opposite kinds of people, so the imposter's pick stands out and they have to bluff.</p>
       ${st.custom.map((c, i) => `<div class="cq"><div><b>${esc(c[0])}</b><span>vs ${esc(c[1])}</span></div><button class="x" data-a="delCustom" data-i="${i}" aria-label="Remove">✕</button></div>`).join('')}
       <input id="cReal" maxlength="90" placeholder="Most likely to… (everyone)">
       <input id="cImp" maxlength="90" placeholder="Most likely to… (imposter)">
