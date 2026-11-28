@@ -1,41 +1,50 @@
 'use strict';
 // Who's Most Likely To — the host's browser runs the game; other players connect to it peer-to-peer (PeerJS).
-// Add ?local=1 to the URL to play across tabs of one browser (BroadcastChannel) for testing.
+// ?local=1 plays across tabs of one browser (BroadcastChannel). It's for development only.
 
 const qs = new URLSearchParams(location.search);
 const LOCAL = qs.has('local');
-const PREFIX = 'suspick-v1-';
+const PREFIX = 'wmlt-v2-';
 const MIN_PLAYERS = 3;
-const DISCUSS_SECS = 90;
-const JOIN_TIMEOUT_MS = 8000;
+const EXPLAIN_SECS = 15;
+const GUESS_SECS = 20;
+const PING_MS = 4000;
+const STALE_MS = 15000;
+const RECONNECT_GIVE_UP_MS = 120000;
+const SAVE_KEY = 'wmlt-host-game';
+const SAVE_MAX_AGE = 3 * 3600 * 1000;
+const REACTIONS = ['😂', '😱', '🤥', '🤔', '🔥', '👀'];
+const MAX_PHOTO_CHARS = 60000;
 const app = document.getElementById('app');
+const fxLayer = document.getElementById('fx');
+const toastEl = document.getElementById('toast');
 
 const rid = (n, abc = 'abcdefghijklmnopqrstuvwxyz0123456789') =>
   [...crypto.getRandomValues(new Uint8Array(n))].map(x => abc[x % abc.length]).join('');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const validPhoto = p => typeof p === 'string' && p.startsWith('data:image/jpeg;base64,') && p.length <= MAX_PHOTO_CHARS;
+const now = () => Date.now();
 
-const myId = sessionStorage.getItem('pid') || (() => { const id = rid(10); sessionStorage.setItem('pid', id); return id; })();
+let myId = sessionStorage.getItem('pid') || (() => { const id = rid(10); sessionStorage.setItem('pid', id); return id; })();
 let myName = localStorage.getItem('name') || '';
 let myPhoto = localStorage.getItem('photo') || '';
-let photos = {};        // playerId -> small JPEG data URL (sent separately from game state)
-const MAX_PHOTO_CHARS = 60000;
-const validPhoto = p => typeof p === 'string' && p.startsWith('data:image/jpeg;base64,') && p.length <= MAX_PHOTO_CHARS;
 let role = null;        // 'host' | 'client'
 let net = null;
-let view = null;        // what this device should show
+let view = null;        // what this device shows (built by the host for each player)
+let photos = {};        // playerId -> photo, sent separately from game state
 let G = null;           // full game state (host only)
 let status = '';
 let errorMsg = '';
 let roomToJoin = (qs.get('room') || '').toUpperCase();
-let discussEndLocal = 0;
-let discussTimer = null;
-let joinTimer = null;
+const ends = {};        // local deadlines for timers: spot, vote, guess
 
-// ---------- networking ----------
+// ======================================================================
+// Networking
+// ======================================================================
 function hostNet(code, onMsg, onReady, onFail) {
   if (LOCAL) {
-    const ch = new BroadcastChannel('suspick-' + code);
+    const ch = new BroadcastChannel('wmlt-' + code);
     ch.onmessage = e => { if (e.data.to === 'host') onMsg(e.data.from, e.data.msg); };
     setTimeout(onReady, 0);
     return { send(pid, msg) { ch.postMessage({ to: pid, msg }); }, close() { ch.close(); } };
@@ -58,7 +67,7 @@ function hostNet(code, onMsg, onReady, onFail) {
 
 function clientNet(code, onMsg, onReady, onFail) {
   if (LOCAL) {
-    const ch = new BroadcastChannel('suspick-' + code);
+    const ch = new BroadcastChannel('wmlt-' + code);
     ch.onmessage = e => { if (e.data.to === myId) onMsg(e.data.msg); };
     setTimeout(onReady, 0);
     return { send(msg) { ch.postMessage({ to: 'host', from: myId, msg }); }, close() { ch.close(); } };
@@ -75,61 +84,138 @@ function clientNet(code, onMsg, onReady, onFail) {
   return { send(msg) { if (conn && conn.open) conn.send(msg); }, close() { peer.destroy(); } };
 }
 
-// ---------- host: game logic ----------
-function startHosting() {
+// ======================================================================
+// Host: game engine
+// ======================================================================
+const DEFAULT_SETTINGS = { rounds: 5, discuss: 90, imposters: 1, packs: ['classic'], custom: [] };
+
+function newGame(code) {
+  return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
+    players: [], photos: {}, round: 0, deck: [], deckSig: '', prompt: null, imposters: [], roundPlayers: [],
+    answers: {}, votes: {}, order: [], spot: 0, spotEnds: 0, voteEnds: 0, guess: null, result: null,
+    highlight: null, ready: {}, titles: null };
+}
+
+function startHosting(resumed) {
   if (net) net.close();
-  role = 'host';
-  const code = rid(4, 'ABCDEFGHJKLMNPQRSTUVWXYZ');
-  G = { code, hostId: myId, phase: 'lobby', players: [], round: 0, deck: [], prompt: null,
-        imposterId: null, roundPlayers: [], answers: {}, votes: {}, discussEnds: 0, result: null, photos: {} };
-  addPlayer(myId, myName);
-  if (validPhoto(myPhoto)) G.photos[myId] = myPhoto;
+  role = 'host'; errorMsg = '';
+  if (!resumed) {
+    G = newGame(rid(4, 'ABCDEFGHJKLMNPQRSTUVWXYZ'));
+    addPlayer(myId, myName);
+    if (validPhoto(myPhoto)) G.photos[myId] = myPhoto;
+  }
   photos = G.photos;
-  status = 'Creating room…'; errorMsg = ''; render();
-  net = hostNet(code, hostHandle,
-    () => { status = ''; keepAwake(); history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); broadcast(); },
-    err => {
-      if (err && err.type === 'unavailable-id') return startHosting();
-      fail('Connection problem (' + (err && err.type || err) + '). Check your internet and try again.');
-    });
+  status = resumed ? 'Restoring room ' + G.code + '…' : 'Creating room…';
+  render();
+  let attempts = 0;
+  const open = () => {
+    net = hostNet(G.code, hostHandle,
+      () => { status = ''; keepAwake(); history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); armTimer(); broadcast(); },
+      err => {
+        if (err && err.type === 'unavailable-id') {
+          // On resume, the signalling server can hold the old id for a few seconds.
+          if (resumed && attempts++ < 15) { net.close(); setTimeout(open, 2000); return; }
+          if (!resumed) { G.code = rid(4, 'ABCDEFGHJKLMNPQRSTUVWXYZ'); net.close(); return open(); }
+        }
+        if (err && (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error')) { toast('Connection hiccup, retrying…'); return; }
+        fail('Connection problem (' + (err && err.type || err) + '). Check your internet and try again.');
+      });
+  };
+  open();
 }
 
 function addPlayer(pid, name) {
   name = String(name || '').trim().slice(0, 16) || 'Player';
   const base = name; let n = 2;
   while (G.players.some(p => p.name.toLowerCase() === name.toLowerCase())) name = base + ' ' + n++;
-  G.players.push({ id: pid, name, score: 0, connected: true });
+  G.players.push({ id: pid, name, score: 0, connected: true, lastSeen: now(),
+    stats: { imp: 0, escaped: 0, caught: 0, guessed: 0, correctVotes: 0, accused: 0, picked: 0 } });
 }
 
 const player = id => G.players.find(p => p.id === id);
+const connectedPlayers = () => G.players.filter(p => p.connected);
 const activeRoundPlayers = () => G.roundPlayers.filter(id => player(id) && player(id).connected);
+const lastRound = () => G.round >= G.settings.rounds;
 
+const lastReact = {};
 function hostHandle(pid, msg) {
   if (!msg || typeof msg.t !== 'string') return;
-  const p = player(pid);
+  let p = player(pid);
   const isHost = pid === G.hostId;
+  if (p) p.lastSeen = now();
   switch (msg.t) {
+    case 'ping':
+      net.send(pid, { t: 'pong' });
+      if (p && !p.connected) { p.connected = true; break; }
+      return;
     case 'join':
-      if (p) p.connected = true; else addPlayer(pid, msg.name);
+      if (p) p.connected = true;
+      else { addPlayer(pid, msg.name); p = player(pid); }
       if (validPhoto(msg.photo)) G.photos[pid] = msg.photo;
       sendPhotos();
       break;
     case 'leave':
-      if (!p) return;
-      if (G.phase === 'lobby' && !isHost) G.players = G.players.filter(x => x !== p);
-      else p.connected = false;
+      if (!p || isHost) return;
+      if (G.phase === 'lobby') removePlayer(pid); else p.connected = false;
+      break;
+    case 'react':
+      if (!p || !REACTIONS.includes(msg.e) || now() - (lastReact[pid] || 0) < 350) return;
+      lastReact[pid] = now();
+      for (const q of connectedPlayers()) {
+        if (q.id === myId) showReaction(pid, msg.e); else net.send(q.id, { t: 'react', from: pid, e: msg.e });
+      }
+      return;
+    case 'settings':
+      if (isHost && G.phase === 'lobby') applySettings(msg.s);
+      break;
+    case 'addCustom': {
+      if (!isHost || G.phase !== 'lobby') return;
+      const clean = s => String(s || '').trim().replace(/^who('s| is)? most likely to\s*/i, '').replace(/\?+$/, '').slice(0, 90);
+      const a = clean(msg.real), b = clean(msg.imp);
+      if (a && b && a.toLowerCase() !== b.toLowerCase() && G.settings.custom.length < 40) G.settings.custom.push([a, b]);
+      break;
+    }
+    case 'removeCustom':
+      if (isHost && G.phase === 'lobby') G.settings.custom.splice(msg.i | 0, 1);
+      break;
+    case 'kick':
+      if (isHost && msg.target !== G.hostId && player(msg.target)) {
+        net.send(msg.target, { t: 'kicked' });
+        removePlayer(msg.target);
+      }
+      break;
+    case 'start':
+      if (isHost && G.phase === 'lobby' && connectedPlayers().length >= MIN_PLAYERS && deckSize() > 0) startRound();
       break;
     case 'answer':
       if (G.phase === 'answer' && G.roundPlayers.includes(pid) && G.roundPlayers.includes(msg.target)) G.answers[pid] = msg.target;
       break;
+    case 'doneExplain':
+      if (G.phase === 'explain' && (pid === G.order[G.spot] || isHost)) nextSpot();
+      break;
     case 'vote':
       if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
       break;
-    case 'start':
-      if (isHost && (G.phase === 'lobby' || G.phase === 'result') && G.players.filter(x => x.connected).length >= MIN_PLAYERS) startRound();
+    case 'guess':
+      if (G.phase === 'guess' && pid === G.guess.who && G.guess.choice === null && msg.i >= 0 && msg.i < G.guess.options.length) {
+        G.guess.choice = msg.i | 0;
+        finishRound();
+      }
       break;
-    case 'toVote':
-      if (isHost && G.phase === 'reveal') startVote();
+    case 'ready':
+      if (G.phase === 'result' && p) G.ready[pid] = true;
+      break;
+    case 'next':
+      if (isHost && G.phase === 'result') advance();
+      break;
+    case 'skip':
+      if (!isHost) return;
+      if (G.phase === 'answer') toExplain();
+      else if (G.phase === 'explain') nextSpot();
+      else if (G.phase === 'vote') resolveVote();
+      break;
+    case 'again':
+      if (isHost && G.phase === 'gameover') resetToLobby();
       break;
     default: return;
   }
@@ -137,32 +223,87 @@ function hostHandle(pid, msg) {
   broadcast();
 }
 
+function removePlayer(pid) {
+  G.players = G.players.filter(x => x.id !== pid);
+  delete G.photos[pid]; delete G.answers[pid]; delete G.votes[pid]; delete G.ready[pid];
+  G.order = G.order.filter(x => x !== pid);
+  const wasImposter = G.imposters.includes(pid);
+  G.roundPlayers = G.roundPlayers.filter(x => x !== pid);
+  const midRound = ['answer', 'explain', 'vote', 'guess'].includes(G.phase);
+  if (midRound && (wasImposter || G.roundPlayers.length < MIN_PLAYERS)) {
+    G.round--;
+    if (connectedPlayers().length >= MIN_PLAYERS) startRound(); else G.phase = 'lobby';
+    toastAll('Round restarted, a player left');
+  }
+  sendPhotos();
+}
+
+function applySettings(s) {
+  if (!s || typeof s !== 'object') return;
+  const st = G.settings;
+  if ([3, 5, 8, 10].includes(s.rounds)) st.rounds = s.rounds;
+  if ([60, 90, 120].includes(s.discuss)) st.discuss = s.discuss;
+  if ([1, 2].includes(s.imposters)) st.imposters = s.imposters;
+  if (Array.isArray(s.packs)) st.packs = s.packs.filter(k => PACKS[k]).slice(0, 10);
+}
+
+function deckSize() {
+  return G.settings.packs.reduce((n, k) => n + PACKS[k].pairs.length, 0) + G.settings.custom.length;
+}
+
+function drawPair() {
+  const sig = G.settings.packs.join(',') + '|' + G.settings.custom.length;
+  if (sig !== G.deckSig || !G.deck.length) {
+    const keys = [];
+    for (const k of G.settings.packs) PACKS[k].pairs.forEach((_, i) => keys.push(k + ':' + i));
+    G.settings.custom.forEach((_, i) => keys.push('custom:' + i));
+    G.deck = shuffle(keys); G.deckSig = sig;
+  }
+  const [k, i] = G.deck.pop().split(':');
+  return k === 'custom' ? G.settings.custom[+i] : PACKS[k].pairs[+i];
+}
+
+function allQuestions() {
+  const out = [];
+  for (const k of G.settings.packs) for (const pr of PACKS[k].pairs) out.push(...pr);
+  for (const pr of G.settings.custom) out.push(...pr);
+  if (out.length < 8) for (const pr of PACKS.classic.pairs) out.push(...pr);
+  return out;
+}
+
 function startRound() {
-  G.roundPlayers = G.players.filter(p => p.connected).map(p => p.id);
+  G.roundPlayers = connectedPlayers().map(p => p.id);
   G.round++;
-  if (!G.deck.length) G.deck = shuffle(PROMPTS.map((_, i) => i));
-  const pair = PROMPTS[G.deck.pop()];
+  const pair = drawPair();
   const flip = Math.random() < 0.5;
   G.prompt = { real: pair[flip ? 1 : 0], imp: pair[flip ? 0 : 1] };
-  G.imposterId = G.roundPlayers[Math.floor(Math.random() * G.roundPlayers.length)];
-  G.answers = {}; G.votes = {}; G.result = null;
+  const count = G.settings.imposters === 2 && G.roundPlayers.length >= 7 ? 2 : 1;
+  G.imposters = shuffle([...G.roundPlayers]).slice(0, count);
+  for (const id of G.imposters) player(id).stats.imp++;
+  G.answers = {}; G.votes = {}; G.order = []; G.spot = 0; G.guess = null; G.result = null; G.highlight = null; G.ready = {};
   G.phase = 'answer';
 }
 
-function startVote() {
-  clearTimeout(discussTimer);
-  G.phase = 'vote';
+function toExplain() {
+  for (const t of Object.values(G.answers)) if (player(t)) player(t).stats.picked++;
+  G.order = shuffle(activeRoundPlayers().filter(id => G.answers[id]));
+  if (!G.order.length) return toVote();
+  G.spot = 0;
+  // the first turn waits for the "picks are in" reveal to finish playing
+  G.spotEnds = now() + (2.2 + 0.35 * G.roundPlayers.length + EXPLAIN_SECS) * 1000;
+  G.phase = 'explain';
 }
 
-function checkProgress() {
-  const active = activeRoundPlayers();
-  if (G.phase === 'answer' && active.every(id => id in G.answers)) {
-    G.phase = 'reveal';
-    G.discussEnds = Date.now() + DISCUSS_SECS * 1000;
-    clearTimeout(discussTimer);
-    discussTimer = setTimeout(() => { if (G.phase === 'reveal') { startVote(); broadcast(); } }, DISCUSS_SECS * 1000);
-  }
-  if (G.phase === 'vote' && active.every(id => id in G.votes)) resolveVote();
+function nextSpot() {
+  G.spot++;
+  if (G.spot >= G.order.length) return toVote();
+  G.spotEnds = now() + EXPLAIN_SECS * 1000;
+}
+
+function toVote() {
+  G.votes = {};
+  G.voteEnds = now() + G.settings.discuss * 1000;
+  G.phase = 'vote';
 }
 
 function resolveVote() {
@@ -170,29 +311,130 @@ function resolveVote() {
   for (const t of Object.values(G.votes)) tally[t] = (tally[t] || 0) + 1;
   const max = Math.max(0, ...Object.values(tally));
   const top = Object.keys(tally).filter(k => tally[k] === max);
-  const outId = top.length === 1 ? top[0] : null;   // a tie means nobody is voted out
-  const caught = outId === G.imposterId;
+  const outId = max > 0 && top.length === 1 ? top[0] : null;   // a tie means nobody is voted out
+  const gains = {};
+  const gain = (id, n) => { if (player(id)) { player(id).score += n; gains[id] = (gains[id] || 0) + n; } };
   for (const [voter, target] of Object.entries(G.votes)) {
-    if (voter !== G.imposterId && target === G.imposterId && player(voter)) player(voter).score += 1;
+    if (!G.imposters.includes(voter) && G.imposters.includes(target)) { gain(voter, 1); player(voter) && player(voter).stats.correctVotes++; }
   }
-  if (!caught && player(G.imposterId)) player(G.imposterId).score += 3;
-  G.result = { tally, outId, caught };
+  for (const [id, n] of Object.entries(tally)) if (!G.imposters.includes(id) && player(id)) player(id).stats.accused += n;
+  G.result = { tally, outId, gains, caughtId: G.imposters.includes(outId) ? outId : null, guessed: null };
+  if (G.result.caughtId) {
+    const decoys = shuffle(allQuestions().filter(q => q !== G.prompt.real && q !== G.prompt.imp)).slice(0, 3);
+    G.guess = { who: outId, options: shuffle([G.prompt.real, ...decoys]), choice: null, ends: now() + (3.2 + GUESS_SECS) * 1000 };
+    G.phase = 'guess';
+  } else finishRound();
+}
+
+function finishRound() {
+  const r = G.result;
+  const gain = (id, n) => { if (player(id)) { player(id).score += n; r.gains[id] = (r.gains[id] || 0) + n; } };
+  if (G.guess) {
+    r.guessed = G.guess.choice !== null && G.guess.options[G.guess.choice] === G.prompt.real;
+    r.guessChoice = G.guess.choice === null ? null : G.guess.options[G.guess.choice];
+  }
+  for (const id of G.imposters) {
+    const p = player(id); if (!p) continue;
+    if (id === r.caughtId) { p.stats.caught++; if (r.guessed) { p.stats.guessed++; gain(id, 2); } }
+    else { p.stats.escaped++; gain(id, 3); }
+  }
+  r.crewWin = !!r.caughtId && !r.guessed && G.imposters.length === 1;
+  // "4 of you think Asha is most likely to…" (crew answers only, so it's about the real question)
+  const counts = {};
+  for (const [voter, t] of Object.entries(G.answers)) if (!G.imposters.includes(voter)) counts[t] = (counts[t] || 0) + 1;
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  G.highlight = best && best[1] >= 2 ? { id: best[0], n: best[1], crew: Object.values(counts).reduce((a, b) => a + b, 0) } : null;
+  G.ready = {};
   G.phase = 'result';
 }
 
+function advance() {
+  if (lastRound()) { G.titles = computeTitles(); G.phase = 'gameover'; }
+  else if (connectedPlayers().length >= MIN_PLAYERS) startRound();
+  else G.phase = 'lobby';
+}
+
+function computeTitles() {
+  const defs = [
+    ['Master Liar', '😈', p => p.stats.escaped * 2 + p.stats.guessed, p => `escaped ${p.stats.escaped}× as the imposter`],
+    ['Detective', '🕵️', p => p.stats.correctVotes, p => `spotted the imposter ${p.stats.correctVotes}×`],
+    ['Always Sus', '👀', p => p.stats.accused, p => `got ${plural(p.stats.accused, 'vote')} while innocent`],
+    ["Everyone's Pick", '⭐', p => p.stats.picked, p => `picked ${p.stats.picked}× by the group`],
+    ['Caught Red-Handed', '🚨', p => p.stats.caught, p => `caught ${p.stats.caught}× as the imposter`],
+  ];
+  const out = [];
+  for (const [title, emoji, score, detail] of defs) {
+    const best = [...G.players].sort((a, b) => score(b) - score(a))[0];
+    if (best && score(best) > 0) out.push({ title, emoji, id: best.id, detail: detail(best) });
+  }
+  return out;
+}
+
+function resetToLobby() {
+  for (const p of G.players) { p.score = 0; for (const k in p.stats) p.stats[k] = 0; }
+  G.players = G.players.filter(p => p.connected);
+  Object.assign(G, { phase: 'lobby', round: 0, prompt: null, imposters: [], roundPlayers: [], answers: {}, votes: {},
+    order: [], guess: null, result: null, highlight: null, ready: {}, titles: null });
+}
+
+function checkProgress() {
+  const active = activeRoundPlayers();
+  if (G.phase === 'answer' && active.length && active.every(id => id in G.answers)) toExplain();
+  if (G.phase === 'vote' && active.length && active.every(id => id in G.votes)) resolveVote();
+  if (G.phase === 'result') {
+    const cp = connectedPlayers();
+    if (cp.length >= MIN_PLAYERS && cp.every(p => G.ready[p.id])) advance();
+  }
+}
+
+// One timer drives whatever deadline the current phase has.
+let phaseTimer = null;
+function armTimer() {
+  clearTimeout(phaseTimer);
+  const due = G.phase === 'explain' ? G.spotEnds : G.phase === 'vote' ? G.voteEnds : G.phase === 'guess' ? G.guess.ends : 0;
+  if (!due) return;
+  phaseTimer = setTimeout(() => {
+    if (G.phase === 'explain') nextSpot();
+    else if (G.phase === 'vote') resolveVote();
+    else if (G.phase === 'guess') finishRound();
+    broadcast();
+  }, Math.max(0, due - now()));
+}
+
+// Mark players who stopped pinging as offline so the game doesn't wait on them.
+setInterval(() => {
+  if (role !== 'host' || !G || !net) return;
+  let changed = false;
+  for (const p of G.players) {
+    if (p.id !== myId && p.connected && now() - p.lastSeen > STALE_MS) { p.connected = false; changed = true; }
+  }
+  if (changed) { checkProgress(); broadcast(); }
+}, 2000);
+
 function viewFor(pid) {
-  const v = { code: G.code, phase: G.phase, hostId: G.hostId, me: pid, round: G.round,
+  const inRound = G.roundPlayers.includes(pid);
+  const v = { code: G.code, phase: G.phase, hostId: G.hostId, me: pid, round: G.round, rounds: G.settings.rounds,
+    settings: G.settings, deckSize: deckSize(),
     players: G.players.map(({ id, name, score, connected }) => ({ id, name, score, connected })),
-    roundPlayers: G.roundPlayers, inRound: G.roundPlayers.includes(pid) };
-  if (G.phase !== 'lobby') {
-    if (v.inRound) v.myQuestion = pid === G.imposterId ? G.prompt.imp : G.prompt.real;
+    roundPlayers: G.roundPlayers, inRound };
+  const ph = G.phase;
+  if (ph !== 'lobby' && ph !== 'gameover') {
+    if (inRound) v.myQuestion = G.imposters.includes(pid) ? G.prompt.imp : G.prompt.real;
     v.answered = Object.keys(G.answers);
     v.myAnswer = G.answers[pid] || null;
   }
-  if (G.phase === 'reveal' || G.phase === 'vote' || G.phase === 'result') { v.realQuestion = G.prompt.real; v.answers = G.answers; }
-  if (G.phase === 'reveal') v.discussLeft = Math.max(0, G.discussEnds - Date.now());
-  if (G.phase === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; }
-  if (G.phase === 'result') { v.votes = G.votes; v.result = G.result; v.imposterId = G.imposterId; v.imposterQuestion = G.prompt.imp; }
+  if (['explain', 'vote', 'guess', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
+  if (ph === 'explain') { v.order = G.order; v.spot = G.spot; v.spotLeft = Math.max(0, G.spotEnds - now()); }
+  if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; v.voteLeft = Math.max(0, G.voteEnds - now()); }
+  if (ph === 'guess') {
+    v.guess = { who: G.guess.who, options: G.guess.options, left: Math.max(0, G.guess.ends - now()) };
+    v.result = { tally: G.result.tally, outId: G.result.outId };
+  }
+  if (ph === 'result') {
+    v.result = G.result; v.imposters = G.imposters; v.imposterQuestion = G.prompt.imp; v.votes = G.votes;
+    v.highlight = G.highlight; v.ready = Object.keys(G.ready); v.last = lastRound();
+  }
+  if (ph === 'gameover') v.titles = G.titles;
   return v;
 }
 
@@ -202,235 +444,481 @@ function sendPhotos() {
 }
 
 function broadcast() {
+  if (!net) return;
+  armTimer();
+  save();
   for (const p of G.players) {
     if (p.id === myId) receive(viewFor(p.id));
     else if (p.connected) net.send(p.id, { t: 'state', s: viewFor(p.id) });
   }
 }
 
-// ---------- client ----------
-function joinRoom(code) {
-  if (net) net.close();
-  code = code.trim().toUpperCase();
-  role = 'client'; view = null; errorMsg = '';
-  status = 'Joining room ' + code + '…'; render();
-  history.replaceState(null, '', '?room=' + code + (LOCAL ? '&local=1' : ''));
-  clearTimeout(joinTimer);
-  joinTimer = setTimeout(() => { if (!view) fail('Could not reach room ' + code + '. Check the code — the host must keep the game open on screen.'); }, JOIN_TIMEOUT_MS);
-  net = clientNet(code,
-    msg => {
-      if (msg && msg.t === 'state') { clearTimeout(joinTimer); receive(msg.s); }
-      else if (msg && msg.t === 'photos' && msg.map && typeof msg.map === 'object') { photos = msg.map; if (view) render(); }
-    },
-    () => net.send({ t: 'join', pid: myId, name: myName, photo: myPhoto }),
-    err => fail(err && err.type === 'peer-unavailable'
-      ? 'Room ' + code + ' not found. Check the code — the host must keep the game open on screen.'
-      : 'Lost connection to the room.'));
+function toastAll(text) {
+  for (const p of connectedPlayers()) { if (p.id === myId) toast(text); else net.send(p.id, { t: 'toast', text }); }
 }
+
+// ---------- host save / resume (survives Safari reloading the page) ----------
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ at: now(), G })); } catch { /* storage full */ }
+}
+function savedGame() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+    if (s && s.G && s.G.v === 2 && now() - s.at < SAVE_MAX_AGE && s.G.players.length) return s;
+  } catch { /* corrupt save */ }
+  return null;
+}
+function resumeHosting() {
+  const s = savedGame(); if (!s) return;
+  G = s.G;
+  myId = G.hostId; sessionStorage.setItem('pid', myId);
+  for (const p of G.players) { p.connected = p.id === myId; p.lastSeen = now(); }
+  startHosting(true);
+}
+
+// ======================================================================
+// Client: join, auto-reconnect
+// ======================================================================
+const link = { code: '', joined: false, lastHeard: 0, reconnecting: false, since: 0, retry: null, joinTimer: null };
+
+function joinRoom(code) {
+  link.code = code.trim().toUpperCase();
+  link.joined = false; link.reconnecting = false;
+  role = 'client'; view = null; errorMsg = '';
+  status = 'Joining room ' + link.code + '…'; render();
+  history.replaceState(null, '', '?room=' + link.code + (LOCAL ? '&local=1' : ''));
+  clearTimeout(link.joinTimer);
+  link.joinTimer = setTimeout(() => { if (!link.joined) fail('Could not reach room ' + link.code + '. Check the code, and that the host still has the game open.'); }, 10000);
+  connect();
+}
+
+function connect() {
+  if (net) net.close();
+  net = clientNet(link.code, onHostMsg,
+    () => net.send({ t: 'join', pid: myId, name: myName, photo: myPhoto }),
+    err => {
+      if (!link.joined) {
+        if (err && err.type === 'peer-unavailable') fail('Room ' + link.code + " doesn't exist. Check the code, and that the host still has the game open.");
+        return;
+      }
+      startReconnect();
+    });
+}
+
+function onHostMsg(msg) {
+  if (!msg) return;
+  link.lastHeard = now();
+  if (link.reconnecting) { link.reconnecting = false; clearTimeout(link.retry); toast('Back in the game', 1500); }
+  if (msg.t === 'state') { clearTimeout(link.joinTimer); link.joined = true; receive(msg.s); }
+  else if (msg.t === 'photos' && msg.map && typeof msg.map === 'object') { photos = msg.map; if (view) render(); }
+  else if (msg.t === 'react') showReaction(msg.from, msg.e);
+  else if (msg.t === 'toast') toast(String(msg.text).slice(0, 80));
+  else if (msg.t === 'kicked') { link.joined = false; if (net) net.close(); net = null; fail('The host removed you from the room.'); }
+}
+
+function startReconnect() {
+  if (!link.joined || errorMsg) return;
+  if (!link.reconnecting) { link.reconnecting = true; link.since = now(); }
+  toast('Reconnecting…', 0);
+  clearTimeout(link.retry);
+  if (now() - link.since > RECONNECT_GIVE_UP_MS) { link.reconnecting = false; return fail('Lost connection to the room. Is the host still playing?'); }
+  link.retry = setTimeout(() => { connect(); setTimeout(() => { if (link.reconnecting) startReconnect(); }, 4000); }, 1500);
+}
+
+setInterval(() => {
+  if (role !== 'client' || !link.joined || link.reconnecting || !net) return;
+  net.send({ t: 'ping' });
+  if (now() - link.lastHeard > STALE_MS) startReconnect();
+}, PING_MS);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (role === 'host') keepAwake();
+  if (role === 'client' && link.joined && now() - link.lastHeard > PING_MS * 1.5) startReconnect();
+});
 
 function receive(v) {
   view = v;
-  if (v.phase === 'reveal') discussEndLocal = Date.now() + v.discussLeft;
+  if (v.spotLeft !== undefined) ends.spot = now() + v.spotLeft;
+  if (v.voteLeft !== undefined) ends.vote = now() + v.voteLeft;
+  if (v.guess) ends.guess = now() + v.guess.left;
   render();
 }
 
 function act(msg) {
-  if (role === 'host') hostHandle(myId, msg); else net.send(msg);
+  if (role === 'host') hostHandle(myId, msg); else if (net) net.send(msg);
 }
 
 function fail(msg) {
-  clearTimeout(joinTimer);
+  clearTimeout(link.joinTimer);
   errorMsg = msg; status = '';
   if (role === 'client') view = null;
+  toast('');
   render();
 }
 
-// ---------- screen wake lock (keeps the host's iPhone awake) ----------
-let wakeLock = null;
-async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ } }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && role === 'host') keepAwake(); });
+// ---------- wake lock keeps the host's phone awake ----------
+async function keepAwake() { try { await navigator.wakeLock?.request('screen'); } catch { /* unsupported */ } }
 addEventListener('beforeunload', e => { if (role === 'host' && G && G.players.length > 1) { e.preventDefault(); e.returnValue = ''; } });
-addEventListener('pagehide', () => { if (role === 'client' && net) net.send({ t: 'leave' }); });
+addEventListener('pagehide', () => { if (role === 'client' && net && G === null && view && view.phase === 'lobby') net.send({ t: 'leave' }); });
 
-// ---------- rendering ----------
-const AV_COLORS = ['#005f73', '#0a9396', '#ee9b00', '#ca6702', '#bb3e03', '#ae2012', '#9b2226'];
+// ======================================================================
+// UI helpers: toast, reactions, avatars
+// ======================================================================
+let toastTimer = null;
+function toast(text, ms = 2200) {
+  clearTimeout(toastTimer);
+  if (!text) { toastEl.className = ''; return; }
+  toastEl.textContent = text; toastEl.className = 'show';
+  if (ms) toastTimer = setTimeout(() => { toastEl.className = ''; }, ms);
+}
+
+function showReaction(from, e) {
+  if (!REACTIONS.includes(e)) return;
+  Sound.play('react');
+  const el = document.createElement('div');
+  el.className = 'float';
+  el.style.left = (8 + Math.random() * 78) + '%';
+  el.style.setProperty('--drift', (Math.random() * 60 - 30) + 'px');
+  el.innerHTML = `<span class="e">${e}</span>${view && view.players.some(p => p.id === from) ? av(from, 'xs') : ''}`;
+  fxLayer.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
 function av(id, cls = '') {
   const src = photos[id];
   if (validPhoto(src)) return `<img class="av ${cls}" src="${src}" alt="">`;
-  const n = nameOf(id); let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0;
-  return `<span class="av ${cls}" style="background:${AV_COLORS[Math.abs(h) % AV_COLORS.length]}">${esc(n[0] || '?').toUpperCase()}</span>`;
+  const n = nameOf(id);
+  return `<span class="av ${cls}" style="background:${colorFor(id)}">${esc((n[0] || '?').toUpperCase())}</span>`;
 }
-const nameOf = id => { const p = view.players.find(x => x.id === id); return p ? p.name : '?'; };
+function nameOf(id) { const p = view && view.players.find(x => x.id === id); return p ? p.name : '?'; }
 const joinUrl = code => location.origin + location.pathname + '?room=' + code + (LOCAL ? '&local=1' : '');
 const mlt = q => 'Who is most likely to ' + esc(q) + '?';
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-// Animations play only when the screen changes (new phase/round), not on every state update.
-let lastKey = '';
-let seenPlayers = new Set();
-let justPicked = null;
+// ======================================================================
+// Rendering. Animations play when the screen changes, not on every update.
+// ======================================================================
+let lastKey = '', lastSpotKey = '', seenPlayers = new Set(), justPicked = null, firstLobby = true;
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const title = `<h1 class="logo">Who's Most<span>Likely To</span></h1>`;
 
 function render() {
-  if (errorMsg) return renderError();
-  if (!role) return renderHome();
-  if (!view) { app.innerHTML = `<h1>Who's Most <span>Likely To</span></h1><div class="card center">${esc(status)}</div>`; return; }
-  const v = view;
-  const isHost = v.hostId === v.me;
-  const header = `<div class="row"><div><span class="pill">Room ${esc(v.code)}${v.round ? ' · Round ' + v.round : ''}</span></div><div style="text-align:right"><span class="who">${esc(nameOf(v.me))}${av(v.me)}</span></div></div>`;
-  let body = '';
-  if (v.phase === 'lobby') body = lobby(v, isHost);
-  else if (!v.inRound) body = `<div class="card center"><h2>Round in progress</h2><p class="mute">You'll join from the next round.</p></div>` + scoreboard(v);
-  else if (v.phase === 'answer') body = answerScreen(v);
-  else if (v.phase === 'reveal') body = revealScreen(v, isHost);
-  else if (v.phase === 'vote') body = voteScreen(v);
-  else if (v.phase === 'result') body = resultScreen(v, isHost);
-  const key = v.phase + ':' + v.round + ':' + v.inRound;
-  const fresh = key !== lastKey;
-  lastKey = key;
-  app.className = (fresh ? 'enter ' : '') + 'ph-' + v.phase;
-  app.innerHTML = header + body;
-  for (const p of v.players) seenPlayers.add(p.id);
-  justPicked = null;
-  if (fresh && v.phase === 'result' && v.inRound && !REDUCED) {
-    setTimeout(() => v.result.caught ? confetti() : document.body.animate(
-      [{ background: '#ae2012' }, { background: 'var(--cream)' }], { duration: 700, easing: 'ease-out' }), 2700);
-  }
-  const qr = document.getElementById('qr');
-  if (qr && window.qrcode) { const q = qrcode(0, 'M'); q.addData(joinUrl(v.code)); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+  const keep = captureInputs();
+  if (errorMsg) renderError();
+  else if (!role) renderHome();
+  else if (!view) { app.className = 'enter'; app.innerHTML = `${title}<div class="card center"><div class="spinner"></div>${esc(status)}</div>`; }
+  else renderGame();
+  restoreInputs(keep);
+  document.body.classList.toggle('reacting', !!document.querySelector('.reactbar'));
   tick();
 }
 
+// Keep typed text and focus when a state update re-renders the screen.
+function captureInputs() {
+  const a = document.activeElement;
+  const vals = {};
+  app.querySelectorAll('input[id]:not([type=file])').forEach(i => { vals[i.id] = i.value; });
+  return { vals, focus: a && a.id && app.contains(a) ? a.id : null, sel: a && a.selectionStart };
+}
+function restoreInputs(k) {
+  for (const [id, val] of Object.entries(k.vals)) { const i = document.getElementById(id); if (i && i.dataset.keep !== 'no') i.value = val; }
+  if (k.focus) { const f = document.getElementById(k.focus); if (f) { f.focus(); try { f.setSelectionRange(k.sel, k.sel); } catch { /* not a text input */ } } }
+}
+
+function renderGame() {
+  const v = view;
+  const isHost = v.hostId === v.me;
+  const key = v.phase + ':' + v.round + ':' + v.inRound;
+  const fresh = key !== lastKey;
+  lastKey = key;
+  const roundLabel = v.round && v.phase !== 'lobby' && v.phase !== 'gameover' ? ` · ${v.round}/${v.rounds}` : '';
+  const header = `<header class="top">
+      <span class="pill">Room ${esc(v.code)}${roundLabel}</span>
+      <button class="icon" data-a="mute" aria-label="Sound">${Sound.muted ? '🔇' : '🔊'}</button>
+      <span class="who me">${esc(nameOf(v.me))}${av(v.me)}</span></header>`;
+  let body;
+  if (v.phase === 'lobby') body = lobby(v, isHost);
+  else if (v.phase === 'gameover') body = gameOver(v, isHost);
+  else if (!v.inRound) body = spectator(v);
+  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, guess: guessScreen, result: resultScreen }[v.phase](v, isHost);
+  const reacts = ['explain', 'vote', 'guess', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
+    ? `<nav class="reactbar">${REACTIONS.map(e => `<button data-a="react" data-e="${e}">${e}</button>`).join('')}</nav>` : '';
+  app.className = (fresh && !REDUCED ? 'enter ' : '') + 'ph-' + v.phase;
+  app.innerHTML = header + body + reacts;
+  if (fresh) phaseSounds(v);
+  for (const p of v.players) seenPlayers.add(p.id);
+  justPicked = null;
+  const qr = document.getElementById('qr');
+  if (qr && window.qrcode) { const q = qrcode(0, 'M'); q.addData(joinUrl(v.code)); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+}
+
+function phaseSounds(v) {
+  if (REDUCED) return;
+  const inR = v.inRound;
+  if (v.phase === 'answer' && inR) { Sound.play('whoosh'); Sound.play('deal', 1.05); }
+  if (v.phase === 'explain') { Sound.play('whoosh'); Sound.play('deal', 1.05); v.roundPlayers.forEach((_, i) => Sound.play('tap', 1.9 + i * 0.35)); }
+  if (v.phase === 'vote') Sound.play('pop');
+  if (v.phase === 'guess') { Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9); }
+  if (v.phase === 'result') {
+    const r = v.result, fromGuess = !!r.caughtId;
+    const iWon = v.imposters.includes(v.me) ? !r.crewWin : r.crewWin;
+    if (!fromGuess) { Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9); }
+    else Sound.play('stamp', 1.2);
+    Sound.play(iWon ? 'win' : 'lose', fromGuess ? 1.5 : 3.1);
+    setTimeout(() => { if (iWon) confetti(); else document.body.animate([{ background: '#ae2012' }, { background: 'var(--cream)' }], { duration: 700, easing: 'ease-out' }); }, fromGuess ? 1300 : 2950);
+  }
+  if (v.phase === 'gameover') { Sound.play('fanfare', 1.2); setTimeout(confetti, 1300); }
+}
+
 function renderHome() {
-  app.className = 'enter';
-  lastKey = '';
+  app.className = 'enter'; lastKey = '';
   const joining = !!roomToJoin;
+  const s = !joining && savedGame();
   app.innerHTML = `
-    <h1>Who's Most <span>Likely To</span></h1>
-    <p class="sub">Everyone answers "who is most likely to…". One player secretly got a different question. Find them.</p>
+    ${title}
+    <p class="sub">Everyone answers the same question about the group, except one secret imposter who got a different one. Can you spot them?</p>
+    ${s ? `<div class="card resume"><div class="row"><div><div class="label">Game in progress</div>
+        <b>Room ${esc(s.G.code)}</b> · ${plural(s.G.players.length, 'player')}${s.G.round ? ` · round ${s.G.round}/${s.G.settings.rounds}` : ''}</div></div>
+        <div class="row"><button data-a="resume">Resume hosting</button><button class="alt" data-a="discard" style="flex:.6">Discard</button></div></div>` : ''}
     <div class="card">
       <div class="center"><label class="pickphoto">${myPhoto ? `<img class="av xl" src="${myPhoto}" alt="">` : `<span class="av xl empty">📷</span>`}
         <input id="photo" type="file" accept="image/*" hidden></label>
-        <div class="tag">${myPhoto ? 'Tap to change your photo' : 'Tap to add your photo'}</div></div>
-      <label class="tag" for="name">Your name</label>
-      <input id="name" maxlength="16" placeholder="e.g. Tanmay" value="${esc(myName)}" autocomplete="off">
+        <div class="tag">${myPhoto ? 'Tap to change your photo' : 'Add a photo so friends know it’s you'}</div></div>
+      <label class="label" for="name">Your name</label>
+      <input id="name" maxlength="16" placeholder="e.g. Tanmay" value="${esc(myName)}" autocomplete="off" data-keep="no">
       ${joining
-        ? `<button data-a="join">Join room ${esc(roomToJoin)}</button>`
+        ? `<button data-a="join">Join room ${esc(roomToJoin)}</button>
+           <button class="link" data-a="home">Host your own game instead</button>`
         : `<button data-a="host">Host a game</button>
-           <div class="row" style="margin-top:8px"><input id="code" maxlength="4" placeholder="CODE" style="text-transform:uppercase;margin:6px 0" autocomplete="off">
+           <div class="or"><span>or join a friend</span></div>
+           <div class="row"><input id="code" maxlength="4" placeholder="CODE" class="codein" autocomplete="off" autocapitalize="characters" data-keep="no">
            <button class="alt" data-a="join" style="flex:.7">Join</button></div>`}
     </div>
-    <div class="card"><h2>How to play</h2>
-      <ol class="mute" style="padding-left:20px;margin:0">
-        <li>Everyone secretly picks a player for their question.</li>
-        <li>The real question and all picks are revealed. One player had a different question: the imposter.</li>
-        <li>Argue. The imposter tries to blend in and blame someone else.</li>
-        <li>Vote. Catch the imposter for +1, or as the imposter, escape for +3.</li>
-      </ol></div>`;
+    <div class="card howto"><h2>How it works</h2>
+      <div class="steps">
+        <div><b>1</b><span><strong>Pick.</strong> Everyone secretly picks who fits their question. One player's question is different.</span></div>
+        <div><b>2</b><span><strong>Explain.</strong> The real question and all picks are revealed. Everyone defends their pick.</span></div>
+        <div><b>3</b><span><strong>Vote.</strong> Find the imposter. If they're caught, they get one last chance to guess the real question.</span></div>
+      </div>
+      <p class="tag">+1 for catching the imposter · +3 for escaping as the imposter · +2 for a correct last-chance guess</p>
+    </div>`;
 }
 
 function renderError() {
-  app.className = 'enter';
-  lastKey = '';
-  app.innerHTML = `<h1>Who's Most <span>Likely To</span></h1>
+  app.className = 'enter'; lastKey = '';
+  app.innerHTML = `${title}
     <div class="card"><p class="err">${esc(errorMsg)}</p>
-    ${role === 'client' && roomToJoin ? `<button data-a="rejoin">Try again</button>` : ''}
+    ${role === 'client' && link.code ? `<button data-a="rejoin">Try again</button>` : ''}
     <button class="alt" data-a="home">Back to start</button></div>`;
 }
 
+// ---------- lobby ----------
 function lobby(v, isHost) {
   const n = v.players.filter(p => p.connected).length;
+  const st = v.settings;
+  const need = MIN_PLAYERS - n;
   return `
-    <div class="card center">
-      <div class="tag">Scan or open the link to join</div>
-      <div class="code">${esc(v.code)}</div>
+    <div class="card center invite">
+      <div class="label">Scan to join</div>
       <div class="qr" id="qr"></div>
-      <div class="tag" style="word-break:break-all">${esc(joinUrl(v.code))}</div>
+      <div class="code">${esc(v.code)}</div>
       <button class="alt" data-a="share">Share invite link</button>
     </div>
-    <div class="card"><h2>Players (${n})</h2><ul class="list">
-      ${v.players.map(p => `<li class="${p.connected ? '' : 'off'}${seenPlayers.has(p.id) ? '' : ' new'}"><span class="who">${av(p.id)}${esc(p.name)}${p.id === v.hostId ? ' 👑' : ''}</span><span class="tag">${p.connected ? '' : 'offline'}</span></li>`).join('')}
-    </ul></div>
+    <div class="card"><h2>Players <span class="count">${n}</span></h2><ul class="list">
+      ${v.players.map(p => `<li class="${p.connected ? '' : 'off'}${seenPlayers.has(p.id) ? '' : ' new'}"><span class="who">${av(p.id)}${esc(p.name)}${p.id === v.hostId ? ' <span class="crown">👑</span>' : ''}${p.id === v.me ? ' <span class="tag">(you)</span>' : ''}</span>
+        ${isHost && p.id !== v.me ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button>` : `<span class="tag">${p.connected ? '' : 'offline'}</span>`}</li>`).join('')}
+    </ul>${need > 0 ? `<p class="tag center waitmore">Waiting for ${plural(need, 'more player')}…</p>` : ''}</div>
+    ${isHost ? settingsCard(v) : `<div class="card"><h2>Game settings</h2><p class="mute">${st.rounds} rounds · ${st.discuss}s to discuss · ${st.packs.map(k => PACKS[k].emoji + ' ' + PACKS[k].name).join(', ')}${st.custom.length ? ` · ✏️ ${st.custom.length} custom` : ''}</p></div>`}
     ${isHost
-      ? `<button data-a="start" ${n < MIN_PLAYERS ? 'disabled' : ''}>${n < MIN_PLAYERS ? `Need ${MIN_PLAYERS - n} more player${MIN_PLAYERS - n > 1 ? 's' : ''}` : 'Start game'}</button>
-         <p class="tag center">Keep this screen open. You're hosting from this phone.</p>`
-      : `<p class="center mute">Waiting for the host to start…</p>`}`;
+      ? `<button class="go" data-a="start" ${n < MIN_PLAYERS || !v.deckSize ? 'disabled' : ''}>${n < MIN_PLAYERS ? `Need ${plural(need, 'more player')}` : !v.deckSize ? 'Pick a question pack' : 'Start game'}</button>
+         <p class="tag center">You're hosting. Keep this screen open during the game.</p>`
+      : `<div class="card center waiting"><div class="dots"><i></i><i></i><i></i></div>Waiting for the host to start</div>`}`;
 }
 
+function seg(name, value, options, fmt = x => x) {
+  return `<div class="seg">${options.map(o => `<button class="${o === value ? 'on' : ''}" data-a="set" data-k="${name}" data-v="${o}">${fmt(o)}</button>`).join('')}</div>`;
+}
+
+function settingsCard(v) {
+  const st = v.settings;
+  const n = v.players.filter(p => p.connected).length;
+  return `<div class="card settings"><h2>Game settings</h2>
+    <div class="label">Rounds</div>${seg('rounds', st.rounds, [3, 5, 8, 10])}
+    <div class="label">Discussion time</div>${seg('discuss', st.discuss, [60, 90, 120], s => s === 120 ? '2 min' : s + 's')}
+    <div class="label">Imposters</div>${seg('imposters', st.imposters, [1, 2])}
+    ${st.imposters === 2 ? `<p class="tag">${n >= 7 ? 'Two imposters with 7+ players.' : `Two imposters starts at 7 players (${n} now). Until then there's one.`}</p>` : ''}
+    <div class="label">Question packs</div>
+    <div class="chips">${Object.entries(PACKS).map(([k, p]) => `<button class="chip ${st.packs.includes(k) ? 'on' : ''}" data-a="pack" data-k="${k}">${p.emoji} ${p.name}</button>`).join('')}</div>
+    <details class="custom" ${st.custom.length ? 'open' : ''}><summary>✏️ Your own questions${st.custom.length ? ` (${st.custom.length})` : ''}</summary>
+      <p class="tag">Inside jokes work best. Write two questions that are close enough that the imposter can blend in.</p>
+      ${st.custom.map((c, i) => `<div class="cq"><div><b>${esc(c[0])}</b><span>vs ${esc(c[1])}</span></div><button class="x" data-a="delCustom" data-i="${i}" aria-label="Remove">✕</button></div>`).join('')}
+      <input id="cReal" maxlength="90" placeholder="Most likely to… (everyone)">
+      <input id="cImp" maxlength="90" placeholder="Most likely to… (imposter)">
+      <button class="alt" data-a="addCustom">Add question</button>
+    </details></div>`;
+}
+
+// ---------- round screens ----------
 function pickGrid(ids, selected, action) {
   return `<div class="grid">${ids.map((id, i) => `<button class="${id === selected ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}</span></button>`).join('')}</div>`;
 }
 
-function answerScreen(v) {
-  const done = v.answered.filter(id => v.roundPlayers.includes(id)).length;
+function waitingFor(v, doneIds, isHost) {
+  const missing = v.roundPlayers.filter(id => !doneIds.includes(id) && v.players.find(p => p.id === id && p.connected));
+  if (!missing.length) return '';
+  return `<div class="waitrow"><span class="faces">${missing.map(id => av(id, 'sm')).join('')}</span>
+    <span class="tag">Waiting for ${missing.map(id => esc(nameOf(id))).join(', ')}</span>
+    ${isHost ? `<button class="link" data-a="skip">Skip</button>` : ''}</div>`;
+}
+
+function answerScreen(v, isHost) {
   return `
     <div class="flash"><div><small>Round</small>${v.round}</div></div>
     <div class="card qcard"><div class="q"><small>Your secret question</small>${mlt(v.myQuestion)}</div></div>
-    <p class="mute">${v.myAnswer ? 'Locked in. You can still change your pick.' : 'Pick a player. Nobody can see your question.'}</p>
+    <p class="hint">${v.myAnswer ? '🔒 Locked in. You can still change your pick.' : 'Pick a player. Only you can see your question.'}</p>
     ${pickGrid(v.roundPlayers, v.myAnswer, 'answer')}
-    <p class="tag center" style="margin-top:14px">${done}/${v.roundPlayers.length} answered</p>`;
+    ${waitingFor(v, v.answered, isHost)}`;
 }
 
-function picksList(v) {
-  return `<ul class="list">${v.roundPlayers.map((id, i) => `<li style="--i:${i}"><span class="who">${av(id)}${esc(nameOf(id))}</span><span class="who">→ ${v.answers[id] ? av(v.answers[id]) + '<b>' + esc(nameOf(v.answers[id])) + '</b>' : '—'}</span></li>`).join('')}</ul>`;
+function picksList(v, cur = null, doneUpTo = -1) {
+  return `<ul class="list picks">${v.roundPlayers.map((id, i) => {
+    const pos = v.order ? v.order.indexOf(id) : -1;
+    const cls = id === cur ? 'cur' : pos >= 0 && pos < doneUpTo ? 'done' : '';
+    return `<li class="${cls}" style="--i:${i}"><span class="who">${av(id)}${esc(nameOf(id))}</span><span class="who arrow">${v.answers[id] ? av(v.answers[id]) + '<b>' + esc(nameOf(v.answers[id])) + '</b>' : '<span class="tag">no pick</span>'}</span></li>`;
+  }).join('')}</ul>`;
 }
 
-function revealScreen(v, isHost) {
+function explainScreen(v, isHost) {
+  const cur = v.order[v.spot];
+  const mine = cur === v.me;
+  const spotKey = v.round + ':' + v.spot;
+  const spotNew = spotKey !== lastSpotKey;
+  lastSpotKey = spotKey;
   return `
     <div class="flash"><div>Picks are in!</div></div>
     <div class="card qcard"><div class="q"><small>The question was</small>${mlt(v.realQuestion)}</div>
-      <div class="tag" style="margin-top:8px">One player secretly had a different question. Whose pick doesn't fit?</div></div>
-    <div class="card picks"><h2>Everyone's picks</h2>${picksList(v)}</div>
-    <div class="cd" id="cd"></div><p class="tag center">Discuss out loud, then vote</p>
-    ${isHost ? `<button data-a="toVote">Start voting now</button>` : ''}`;
+      <div class="tag">One of you answered a different question. Whose pick doesn't fit?</div></div>
+    <div class="card spot ${spotNew ? 'spotnew' : ''}" style="--n:${v.roundPlayers.length}">
+      <div class="spothead">${av(cur, 'lg')}<div><div class="label">${mine ? 'Your turn' : 'Explaining'} · ${v.spot + 1}/${v.order.length}</div>
+        <div class="spotname">${mine ? 'Why did you pick' : esc(nameOf(cur)) + ' picked'} ${v.answers[cur] ? `<span class="who">${av(v.answers[cur], 'sm')}<b>${esc(nameOf(v.answers[cur]))}</b></span>` : '…'}${mine ? '?' : ''}</div></div>
+        <div class="ring" data-t="spot" data-total="${EXPLAIN_SECS}"><span></span></div></div>
+      ${mine ? `<p class="hint">Explain out loud, then tap done.</p><button data-a="doneExplain">Done</button>`
+        : isHost ? `<button class="link" data-a="doneExplain">Next player →</button>` : ''}
+    </div>
+    <div class="card"><h2>Everyone's picks</h2>${picksList(v, cur, v.spot)}</div>`;
 }
 
-function voteScreen(v) {
-  const done = v.voted.filter(id => v.roundPlayers.includes(id)).length;
+function voteScreen(v, isHost) {
   return `
-    <div class="card"><div class="q"><small>Vote</small>Who's the imposter?</div>
-      <div class="tag" style="margin-top:6px">Real question: ${mlt(v.realQuestion)}</div></div>
+    <div class="card qcard"><div class="q"><small>Vote</small>Who's the imposter?</div>
+      <div class="tag">The question was: ${mlt(v.realQuestion)}</div>
+      <div class="bar" data-t="vote" data-total="${v.settings.discuss}"><span></span></div>
+      <div class="cd" data-t="vote"></div></div>
     ${pickGrid(v.roundPlayers.filter(id => id !== v.me), v.myVote, 'vote')}
-    <div class="card"><h2>Picks</h2>${picksList(v)}</div>
-    <p class="tag center">${done}/${v.roundPlayers.length} voted</p>`;
+    ${waitingFor(v, v.voted, isHost)}
+    <div class="card"><h2>Picks</h2>${picksList(v)}</div>`;
+}
+
+function guessScreen(v) {
+  const who = v.guess.who;
+  const mine = who === v.me;
+  return `
+    <div class="flash suspense"><div>The imposter was<span class="dots"><i></i><i></i><i></i></span></div></div>
+    <div class="card verdict"><div class="center imp">${av(who, 'xl')}</div>
+      <div class="big good stamp">Caught! 🎯</div>
+      <p class="center"><b>${esc(nameOf(who))}</b> was the imposter. ${mine ? 'But you have one last chance.' : `But ${esc(nameOf(who))} gets one last chance.`}</p></div>
+    <div class="card lastchance">
+      <div class="row"><div><div class="label">Last chance · +2 if right</div>
+        <h2>${mine ? 'What was the real question?' : `${esc(nameOf(who))} is guessing the real question…`}</h2></div>
+        <div class="ring" data-t="guess" data-total="${GUESS_SECS}"><span></span></div></div>
+      <div class="opts">${v.guess.options.map((q, i) => `<button class="opt" style="--i:${i}" data-a="guess" data-i="${i}" ${mine ? '' : 'disabled'}>…${esc(q)}?</button>`).join('')}</div>
+    </div>`;
 }
 
 function resultScreen(v, isHost) {
   const r = v.result;
-  const imp = nameOf(v.imposterId);
-  const headline = r.caught
-    ? `<div class="big good stamp">Caught! 🎯</div><p class="center">${esc(imp)} was the imposter.</p>`
-    : `<div class="big bad stamp">Escaped! 😈</div><p class="center">${esc(imp)} was the imposter${r.outId ? `, and you voted out ${esc(nameOf(r.outId))}` : ' and the vote was a tie'}.</p>`;
+  const fromGuess = !!r.caughtId;
+  const imps = v.imposters;
+  const impNames = imps.map(id => esc(nameOf(id))).join(' & ');
+  let stamp, line;
+  if (fromGuess && r.guessed) { stamp = `<div class="big warm stamp">Guessed it! 🧠</div>`; line = `<b>${esc(nameOf(r.caughtId))}</b> got caught but worked out the real question. +2`; }
+  else if (fromGuess) { stamp = `<div class="big good stamp">Busted! 🎯</div>`; line = `<b>${esc(nameOf(r.caughtId))}</b> was caught${r.guessChoice ? ` and guessed "…${esc(r.guessChoice)}?"` : ' and ran out of time'}.`; }
+  else { stamp = `<div class="big bad stamp">Escaped! 😈</div>`; line = `<b>${impNames}</b> ${imps.length > 1 ? 'were the imposters' : 'was the imposter'}${r.outId ? `, and you voted out ${esc(nameOf(r.outId))}` : ', and the vote was a tie'}.`; }
+  if (fromGuess && imps.length > 1) line += ` <b>${esc(nameOf(imps.find(id => id !== r.caughtId)))}</b> was also an imposter and escaped.`;
   const tally = v.roundPlayers.map(id => [id, r.tally[id] || 0]).sort((a, b) => b[1] - a[1]);
   const most = Math.max(1, ...tally.map(t => t[1]));
+  const cp = v.players.filter(p => p.connected);
+  const iAmReady = v.ready.includes(v.me);
+  const h = v.highlight;
   return `
-    <div class="flash suspense"><div>The imposter was<span class="dots"><i>.</i><i>.</i><i>.</i></span></div></div>
-    <div class="card verdict"><div class="center imp">${av(v.imposterId, 'xl')}</div>${headline}
-      <div class="q" style="font-size:18px"><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div>
-      <div class="tag" style="margin-top:8px">Everyone else: ${mlt(v.realQuestion)}</div></div>
+    <div class="flash ${fromGuess ? '' : 'suspense'}"><div>${fromGuess ? 'Did they get it?' : 'The imposter was'}<span class="dots"><i></i><i></i><i></i></span></div></div>
+    <div class="card verdict"><div class="center imp">${imps.map(id => av(id, 'xl')).join('')}</div>
+      ${stamp}<p class="center">${line}</p>
+      <div class="qpair"><div><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div><div><small>Everyone else</small>${mlt(v.realQuestion)}</div></div></div>
+    ${h ? `<div class="card highlight"><div class="label">The group has spoken</div>
+      <div class="hl">${av(h.id, 'lg')}<div><b>${h.n} of ${h.crew}</b> of you think <b>${esc(nameOf(h.id))}</b> is most likely to ${esc(v.realQuestion)}.</div></div></div>` : ''}
     <div class="card"><h2>Votes</h2><ul class="list">
-      ${tally.map(([id, n], i) => `<li class="vrow" style="--i:${i};--w:${n / most * 100}%"><span class="who">${av(id)}${esc(nameOf(id))}${id === v.imposterId ? ' 😈' : ''}</span><span>${n} vote${n === 1 ? '' : 's'}</span></li>`).join('')}
+      ${tally.map(([id, n], i) => `<li class="vrow" style="--i:${i};--w:${n / most * 100}%"><span class="who">${av(id)}${esc(nameOf(id))}${imps.includes(id) ? ' 😈' : ''}</span><span>${plural(n, 'vote')}</span></li>`).join('')}
     </ul></div>
-    ${scoreboard(v)}
-    ${isHost
-      ? `<button data-a="start" ${v.players.filter(p => p.connected).length < MIN_PLAYERS ? 'disabled' : ''}>Next round</button>`
-      : `<p class="center mute">Waiting for the host to start the next round…</p>`}`;
+    ${scoreboard(v, r.gains, isHost)}
+    <div class="card readycard">
+      <div class="faces big">${cp.map(p => `<span class="rf ${v.ready.includes(p.id) ? 'ok' : ''}">${av(p.id, 'sm')}</span>`).join('')}</div>
+      <p class="tag center">${v.ready.length}/${cp.length} ready${v.last ? ' for the final results' : ' for the next round'}</p>
+      ${iAmReady ? `<button disabled>Waiting for others…</button>` : `<button class="go" data-a="ready">${v.last ? "I'm ready, show results 🏆" : "I'm ready ✋"}</button>`}
+      ${isHost ? `<button class="link" data-a="next">${v.last ? 'Show results now' : 'Start next round now'}</button>` : ''}
+    </div>`;
 }
 
-function scoreboard(v) {
+function scoreboard(v, gains = {}, isHost = false) {
   const ps = [...v.players].sort((a, b) => b.score - a.score);
   return `<div class="card"><h2>Scores</h2><ul class="list">
-    ${ps.map(p => `<li class="${p.connected ? '' : 'off'}"><span class="who">${av(p.id)}${esc(p.name)}</span><b>${p.score}</b></li>`).join('')}</ul></div>`;
+    ${ps.map((p, i) => `<li class="${p.connected ? '' : 'off'}" style="--i:${i}"><span class="who"><span class="rank">${i + 1}</span>${av(p.id)}${esc(p.name)}</span>
+      <span class="score">${gains[p.id] ? `<span class="gain">+${gains[p.id]}</span>` : ''}<b>${p.score}</b>${isHost && p.id !== v.me && !p.connected ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove">✕</button>` : ''}</span></li>`).join('')}</ul></div>`;
 }
 
+function spectator(v) {
+  return `<div class="card center"><div class="spinner"></div><h2>Round ${v.round} in progress</h2><p class="mute">You'll be dealt in from the next round. React while you wait!</p></div>${scoreboard(v)}`;
+}
+
+function gameOver(v, isHost) {
+  const ranked = [...v.players].sort((a, b) => b.score - a.score);
+  const pod = [[ranked[1], 2, 'p2'], [ranked[0], 1, 'p1'], [ranked[2], 3, 'p3']].filter(x => x[0]);
+  return `
+    <div class="flash"><div><small>Game over</small>🏆</div></div>
+    <div class="podium">${pod.map(([p, n, c]) => `<div class="pcol ${c}"><div class="pav">${n === 1 ? '<span class="crown">👑</span>' : ''}${av(p.id, n === 1 ? 'xl' : 'lg')}</div>
+      <div class="pname">${esc(p.name)}</div><div class="pblock"><b>${n}</b><span>${p.score} pts</span></div></div>`).join('')}</div>
+    ${v.titles.length ? `<div class="card titles"><h2>Awards</h2>${v.titles.map((t, i) => `<div class="award" style="--i:${i}"><span class="ae">${t.emoji}</span><div><b>${esc(t.title)}</b><span class="tag">${esc(t.detail)}</span></div><span class="who">${av(t.id, 'sm')}${esc(nameOf(t.id))}</span></div>`).join('')}</div>` : ''}
+    ${scoreboard(v)}
+    <button class="go" data-a="shareCard">Share results 📸</button>
+    ${isHost ? `<button class="alt" data-a="again">Play again with this group</button>` : `<p class="tag center">The host can start a new game.</p>`}`;
+}
+
+// Timers (rings, bars, countdowns) update in place between renders.
+let lastTickSec = -1;
 function tick() {
-  const el = document.getElementById('cd');
-  if (!el) return;
-  const s = Math.max(0, Math.ceil((discussEndLocal - Date.now()) / 1000));
-  el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  let urgent = null;
+  document.querySelectorAll('[data-t]').forEach(el => {
+    const left = Math.max(0, (ends[el.dataset.t] || 0) - now());
+    const s = Math.ceil(left / 1000);
+    const total = +el.dataset.total || 0;
+    if (el.classList.contains('cd')) el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    else {
+      const p = total ? Math.min(1, left / (total * 1000)) : 0;
+      el.style.setProperty('--p', p);
+      if (el.classList.contains('ring')) el.firstElementChild.textContent = Math.min(s, total);
+    }
+    el.classList.toggle('hurry', s <= 10 && s > 0);
+    if (s <= 5 && s > 0) urgent = s;
+  });
+  if (urgent !== null && urgent !== lastTickSec) Sound.play('tick');
+  lastTickSec = urgent === null ? -1 : urgent;
 }
-setInterval(tick, 250);
+setInterval(tick, 200);
 
-// ---------- photo: crop to a square and shrink so it's tiny to send ----------
+// ======================================================================
+// Photo: crop to a square and shrink so it's tiny to send
+// ======================================================================
 function loadPhoto(file) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -450,60 +938,89 @@ function loadPhoto(file) {
 app.addEventListener('change', async e => {
   if (e.target.id !== 'photo' || !e.target.files[0]) return;
   const nameEl = document.getElementById('name'); if (nameEl) myName = nameEl.value.trim().slice(0, 16);
-  try { myPhoto = await loadPhoto(e.target.files[0]); localStorage.setItem('photo', myPhoto); } catch { /* unreadable image */ }
+  try { myPhoto = await loadPhoto(e.target.files[0]); localStorage.setItem('photo', myPhoto); Sound.unlock(); Sound.play('pop'); }
+  catch { toast("Couldn't read that photo. Try another one."); }
   render();
 });
 
-// ---------- confetti in the palette colours ----------
-function confetti() {
-  const c = document.createElement('canvas');
-  c.className = 'confetti'; c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
-  document.body.appendChild(c);
-  const x = c.getContext('2d'); x.scale(devicePixelRatio, devicePixelRatio);
-  const cols = ['#005f73', '#0a9396', '#94d2bd', '#ee9b00', '#ca6702', '#bb3e03', '#ae2012'];
-  const bits = Array.from({ length: 140 }, () => ({
-    x: innerWidth / 2 + (Math.random() - .5) * 80, y: innerHeight * .35,
-    vx: (Math.random() - .5) * 14, vy: -Math.random() * 14 - 4, r: Math.random() * 6.28, vr: (Math.random() - .5) * .4,
-    w: 6 + Math.random() * 6, h: 10 + Math.random() * 8, col: cols[Math.floor(Math.random() * cols.length)] }));
-  const t0 = performance.now();
-  (function frame(t) {
-    x.clearRect(0, 0, innerWidth, innerHeight);
-    for (const b of bits) {
-      b.vy += .35; b.vx *= .99; b.x += b.vx; b.y += b.vy; b.r += b.vr;
-      x.save(); x.translate(b.x, b.y); x.rotate(b.r); x.fillStyle = b.col; x.fillRect(-b.w / 2, -b.h / 2, b.w, b.h * Math.abs(Math.cos(b.r * 2))); x.restore();
-    }
-    if (t - t0 < 3200) requestAnimationFrame(frame); else c.remove();
-  })(t0);
-}
+// ======================================================================
+// Input
+// ======================================================================
+app.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'code') app.querySelector('[data-a=join]')?.click();
+  if (e.target.id === 'name') app.querySelector('[data-a=join],[data-a=host]')?.click();
+  if (e.target.id === 'cImp') app.querySelector('[data-a=addCustom]')?.click();
+});
 
-// ---------- input ----------
 app.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]');
   if (!b || b.disabled) return;
+  Sound.unlock();
   const a = b.dataset.a;
   const nameEl = document.getElementById('name');
   if (nameEl) { myName = nameEl.value.trim().slice(0, 16); localStorage.setItem('name', myName); }
-  if ((a === 'host' || a === 'join') && !myName) { nameEl.focus(); nameEl.placeholder = 'Enter your name first'; return; }
-  if (a === 'host') startHosting();
-  else if (a === 'join') {
-    const codeEl = document.getElementById('code');
-    if (codeEl) roomToJoin = codeEl.value.trim().toUpperCase();
-    if (!/^[A-Z]{4}$/.test(roomToJoin)) { codeEl && codeEl.focus(); return; }
-    joinRoom(roomToJoin);
-  }
-  else if (a === 'rejoin') joinRoom(roomToJoin);
-  else if (a === 'home') { if (net) net.close(); net = null; role = null; view = null; errorMsg = ''; roomToJoin = ''; history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); render(); }
-  else if (a === 'start') act({ t: 'start' });
-  else if (a === 'toVote') act({ t: 'toVote' });
-  else if (a === 'answer' || a === 'vote') justPicked = b.dataset.id;
-  if (a === 'answer') act({ t: 'answer', target: b.dataset.id });
-  else if (a === 'vote') act({ t: 'vote', target: b.dataset.id });
-  else if (a === 'share') {
-    const url = joinUrl(view.code);
-    try {
-      if (navigator.share) await navigator.share({ title: 'Who\'s Most Likely To', text: 'Join my Who\'s Most Likely To game!', url });
-      else { await navigator.clipboard.writeText(url); b.textContent = 'Link copied!'; }
-    } catch { /* share sheet dismissed */ }
+  if ((a === 'host' || a === 'join') && !myName) { nameEl.focus(); nameEl.placeholder = 'Enter your name first'; nameEl.classList.add('shake'); setTimeout(() => nameEl.classList.remove('shake'), 500); return; }
+  if (a !== 'react' && a !== 'mute') Sound.play('tap');
+  const st = view && view.settings;
+  switch (a) {
+    case 'host': startHosting(false); break;
+    case 'resume': resumeHosting(); break;
+    case 'discard': localStorage.removeItem(SAVE_KEY); render(); break;
+    case 'join': {
+      const codeEl = document.getElementById('code');
+      if (codeEl) roomToJoin = codeEl.value.trim().toUpperCase();
+      if (!/^[A-Z]{4}$/.test(roomToJoin)) { if (codeEl) { codeEl.focus(); codeEl.classList.add('shake'); setTimeout(() => codeEl.classList.remove('shake'), 500); } return; }
+      joinRoom(roomToJoin); break;
+    }
+    case 'rejoin': joinRoom(link.code); break;
+    case 'home':
+      if (net) net.close(); net = null; role = null; view = null; errorMsg = ''; roomToJoin = ''; link.joined = false;
+      history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); render(); break;
+    case 'mute': Sound.toggle(); render(); break;
+    case 'react': Sound.play('react'); act({ t: 'react', e: b.dataset.e }); b.animate([{ transform: 'scale(1.4)' }, { transform: 'scale(1)' }], 250); break;
+    case 'set': act({ t: 'settings', s: { [b.dataset.k]: +b.dataset.v } }); break;
+    case 'pack': {
+      const packs = st.packs.includes(b.dataset.k) ? st.packs.filter(k => k !== b.dataset.k) : [...st.packs, b.dataset.k];
+      act({ t: 'settings', s: { packs } }); break;
+    }
+    case 'addCustom': {
+      const r = document.getElementById('cReal'), i = document.getElementById('cImp');
+      if (!r.value.trim() || !i.value.trim()) { (r.value.trim() ? i : r).focus(); return; }
+      act({ t: 'addCustom', real: r.value, imp: i.value });
+      document.getElementById('cReal').value = ''; document.getElementById('cImp').value = '';
+      break;
+    }
+    case 'delCustom': act({ t: 'removeCustom', i: +b.dataset.i }); break;
+    case 'kick': if (confirm(`Remove ${nameOf(b.dataset.id)} from the room?`)) act({ t: 'kick', target: b.dataset.id }); break;
+    case 'start': act({ t: 'start' }); break;
+    case 'answer': justPicked = b.dataset.id; act({ t: 'answer', target: b.dataset.id }); break;
+    case 'vote': justPicked = b.dataset.id; act({ t: 'vote', target: b.dataset.id }); break;
+    case 'doneExplain': act({ t: 'doneExplain' }); break;
+    case 'guess': act({ t: 'guess', i: +b.dataset.i }); break;
+    case 'skip': act({ t: 'skip' }); break;
+    case 'ready': act({ t: 'ready' }); break;
+    case 'next': act({ t: 'next' }); break;
+    case 'again': act({ t: 'again' }); break;
+    case 'share': {
+      const url = joinUrl(view.code);
+      try {
+        if (navigator.share) await navigator.share({ title: "Who's Most Likely To", text: `Join my game! Room ${view.code}`, url });
+        else { await navigator.clipboard.writeText(url); toast('Invite link copied'); }
+      } catch { /* share sheet dismissed */ }
+      break;
+    }
+    case 'shareCard': {
+      b.disabled = true; b.textContent = 'Making your card…';
+      try {
+        const blob = await makeShareCard(view, photos, location.origin + location.pathname);
+        const file = new File([blob], 'whos-most-likely-to.png', { type: 'image/png' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Who's Most Likely To" });
+        else { const u = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = u; l.download = file.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+      } catch { /* share dismissed */ }
+      b.disabled = false; b.textContent = 'Share results 📸';
+      break;
+    }
   }
 });
 
