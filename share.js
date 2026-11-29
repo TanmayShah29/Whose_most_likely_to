@@ -31,29 +31,41 @@ async function drawAvatar(x, id, name, photo, cx, cy, r) {
   x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.lineWidth = 7; x.strokeStyle = PAL.ink; x.stroke();
 }
 
+function wrap(x, text, X, Y, maxW, lineH, maxLines) {
+  const words = text.split(' '); let line = '', n = 0;
+  for (let i = 0; i < words.length; i++) {
+    const test = line ? line + ' ' + words[i] : words[i];
+    if (x.measureText(test).width > maxW && line) {
+      if (n === maxLines - 1) { x.fillText(line + '…', X, Y + n * lineH); return; }
+      x.fillText(line, X, Y + n * lineH); n++; line = words[i];
+    } else line = test;
+  }
+  x.fillText(line, X, Y + n * lineH);
+}
+
 function fitText(x, text, maxW, size, weight = 800) {
   do { x.font = `${weight} ${size}px ui-rounded, -apple-system, sans-serif`; size -= 2; } while (x.measureText(text).width > maxW && size > 18);
 }
 
 async function makeShareCard(v, photos, url) {
-  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const W = 1080, H = 1920, c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
   x.fillStyle = PAL.cream; x.fillRect(0, 0, W, H);
   // soft blobs like the app background
-  for (const [bx, by, br, col] of [[80, 60, 330, PAL.mint], [1000, 1300, 360, PAL.amber]]) {
+  for (const [bx, by, br, col] of [[80, 60, 380, PAL.mint], [1000, 1880, 420, PAL.amber]]) {
     const g = x.createRadialGradient(bx, by, 0, bx, by, br); g.addColorStop(0, col + 'aa'); g.addColorStop(1, col + '00');
     x.fillStyle = g; x.fillRect(0, 0, W, H);
   }
   x.textAlign = 'center'; x.textBaseline = 'alphabetic';
-  x.fillStyle = PAL.navy; x.font = '900 84px ui-rounded, -apple-system, sans-serif'; x.fillText("Who's Most", W / 2, 140);
-  x.fillStyle = PAL.rust; x.fillText('Likely To', W / 2, 228);
+  x.fillStyle = PAL.navy; x.font = '900 92px ui-rounded, -apple-system, sans-serif'; x.fillText("Who's Most", W / 2, 190);
+  x.fillStyle = PAL.rust; x.fillText('Likely To', W / 2, 286);
   x.fillStyle = PAL.ink; x.font = '700 34px ui-rounded, -apple-system, sans-serif';
-  x.fillText(`Final results · ${v.round} round${v.round === 1 ? '' : 's'}`, W / 2, 282);
+  x.fillText(`Final results · ${v.round} round${v.round === 1 ? '' : 's'}`, W / 2, 346);
 
   // podium
   const ranked = [...v.players].sort((a, b) => b.score - a.score).slice(0, 3);
   const slots = [{ i: 1, cx: 250, h: 170 }, { i: 0, cx: 540, h: 225 }, { i: 2, cx: 830, h: 120 }];
-  const base = 830;
+  const base = 900;
   for (const s of slots) {
     const p = ranked[s.i]; if (!p) continue;
     const col = [PAL.amber, PAL.teal, PAL.orange][s.i];
@@ -70,7 +82,7 @@ async function makeShareCard(v, photos, url) {
   // titles
   const titles = (v.titles || []).slice(0, 3);
   if (titles.length) {
-    const top = 965, rowH = 88, cardH = 34 + titles.length * rowH;
+    const top = 1040, rowH = 88, cardH = 34 + titles.length * rowH;
     card(x, 70, top, W - 140, cardH);
     let y = top + 70;
     for (const t of titles) {
@@ -82,8 +94,26 @@ async function makeShareCard(v, photos, url) {
       y += rowH;
     }
   }
+
+  // hall of shame: the group's verdicts, the part people screenshot
+  const shame = (v.shame || []).slice(-3);
+  if (shame.length) {
+    const top = titles.length ? 1040 + 34 + titles.length * 88 + 44 : 1040;
+    const rowH = 104, cardH = 84 + shame.length * rowH;
+    card(x, 70, top, W - 140, cardH);
+    x.textAlign = 'left'; x.fillStyle = PAL.wine; x.font = '900 40px ui-rounded, -apple-system, sans-serif';
+    x.fillText('Hall of Shame', 110, top + 62);
+    let y = top + 84;
+    for (const s of shame) {
+      const p = v.players.find(q => q.id === s.id), name = p ? p.name : '?';
+      await drawAvatar(x, s.id, name, photos[s.id], 140, y + rowH / 2, 34);
+      x.textAlign = 'left'; x.fillStyle = PAL.ink; x.font = '700 31px ui-rounded, -apple-system, sans-serif';
+      wrap(x, `${s.n} of ${s.crew} think ${name} is most likely to ${s.q}.`, 196, y + 42, W - 140 - 156, 38, 2);
+      y += rowH;
+    }
+  }
   x.textAlign = 'center'; x.fillStyle = PAL.navy; x.font = '800 34px ui-rounded, -apple-system, sans-serif';
-  x.fillText('Play with your friends → ' + url.replace(/^https?:\/\//, '').replace(/\/$/, ''), W / 2, H - 34);
+  x.fillText('Play with your friends → ' + url.replace(/^https?:\/\//, '').replace(/\/$/, ''), W / 2, H - 60);
   return new Promise(res => c.toBlob(res, 'image/png'));
 }
 

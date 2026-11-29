@@ -2,6 +2,29 @@
 // stands out, but each side is still believable enough to bluff about.
 // One question is randomly the real one, the other goes to the imposter.
 const PACKS = {
+  // {name} is replaced with a random player's name each round.
+  personal: { name: 'Personal', emoji: '👥', pairs: [
+    ["borrow {name}'s clothes without asking", "return {name}'s things washed and ironed"],
+    ["know all of {name}'s secrets", "forget {name}'s birthday"],
+    ["be {name}'s partner in crime", "snitch on {name} to their parents"],
+    ["take {name}'s side in every fight", 'start a fight with {name}'],
+    ["cry at {name}'s wedding", "skip {name}'s wedding"],
+    ["give the best speech at {name}'s wedding", "object at {name}'s wedding"],
+    ['still be friends with {name} at 60', 'ghost {name} after college'],
+    ['go on a solo trip with {name}', 'cancel plans with {name} last minute'],
+    ['secretly have a crush on {name}', 'get annoyed by {name} the fastest'],
+    ["copy {name}'s homework", 'help {name} study all night'],
+    ["eat {name}'s food from the fridge", 'cook dinner for {name}'],
+    ["know {name}'s phone password", "not have {name}'s number saved"],
+    ["defend {name} when they're not around", 'gossip about {name}'],
+    ['move in with {name}', 'block {name} after one argument'],
+    ['get {name} in trouble', 'bail {name} out of jail'],
+    ["be {name}'s emergency contact", 'leave {name} on read'],
+    ['go viral with {name}', 'delete every photo with {name}'],
+    ["marry {name}'s sibling", "never meet {name}'s family"],
+    ['start a business with {name}', 'owe {name} money for years'],
+    ["spill {name}'s secret by accident", "take {name}'s secret to the grave"],
+  ] },
   classic: { name: 'Classic', emoji: '⭐', pairs: [
     ['become a millionaire', 'go broke before the end of the month'],
     ['survive a zombie apocalypse', 'die first in a horror movie'],

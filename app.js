@@ -84,13 +84,13 @@ function clientNet(code, onMsg, onReady, onFail) {
 // ======================================================================
 // Host: game engine
 // ======================================================================
-const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, packs: ['classic'], custom: [] };
+const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['personal', 'classic'], custom: [] };
 
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
     players: [], photos: {}, round: 0, deck: [], deckSig: '', prompt: null, imposters: [], roundPlayers: [],
     answers: {}, votes: {}, order: [], spot: 0, guess: null, result: null,
-    highlight: null, ready: {}, titles: null };
+    highlight: null, ready: {}, titles: null, shame: [], voteOrder: [], tallyEnds: 0 };
 }
 
 function startHosting(resumed) {
@@ -126,7 +126,7 @@ function addPlayer(pid, name) {
   const base = name; let n = 2;
   while (G.players.some(p => p.name.toLowerCase() === name.toLowerCase())) name = base + ' ' + n++;
   G.players.push({ id: pid, name, score: 0, connected: true, lastSeen: now(),
-    stats: { imp: 0, escaped: 0, caught: 0, guessed: 0, correctVotes: 0, accused: 0, picked: 0 } });
+    stats: { imp: 0, lastImp: 0, escaped: 0, caught: 0, guessed: 0, correctVotes: 0, accused: 0, picked: 0, streak: 0, impStreak: 0 } });
 }
 
 const player = id => G.players.find(p => p.id === id);
@@ -139,11 +139,12 @@ function hostHandle(pid, msg) {
   if (!msg || typeof msg.t !== 'string') return;
   let p = player(pid);
   const isHost = pid === G.hostId;
-  if (p) p.lastSeen = now();
+  const cameBack = !!p && !p.connected && msg.t !== 'leave';
+  if (p) { p.lastSeen = now(); if (cameBack) p.connected = true; }
   switch (msg.t) {
     case 'ping':
       net.send(pid, { t: 'pong' });
-      if (p && !p.connected) { p.connected = true; break; }
+      if (cameBack) break;   // tell everyone they're back
       return;
     case 'join':
       if (p) p.connected = true;
@@ -166,15 +167,21 @@ function hostHandle(pid, msg) {
       if (isHost && G.phase === 'lobby') applySettings(msg.s);
       break;
     case 'addCustom': {
-      if (!isHost || G.phase !== 'lobby') return;
+      if (!p || G.phase !== 'lobby') return;
       const clean = s => String(s || '').trim().replace(/^who('s| is)? most likely to\s*/i, '').replace(/\?+$/, '').slice(0, 90);
       const a = clean(msg.real), b = clean(msg.imp);
-      if (a && b && a.toLowerCase() !== b.toLowerCase() && G.settings.custom.length < 40) G.settings.custom.push([a, b]);
+      const mine = G.settings.custom.filter(c => c[2] === pid).length;
+      if (a && b && a.toLowerCase() !== b.toLowerCase() && G.settings.custom.length < 60 && (isHost || mine < 3)) {
+        G.settings.custom.push([a, b, pid]);
+        if (!isHost) toastAll(`${p.name} added an inside joke ✏️`);
+      }
       break;
     }
-    case 'removeCustom':
-      if (isHost && G.phase === 'lobby') G.settings.custom.splice(msg.i | 0, 1);
+    case 'removeCustom': {
+      const c = G.settings.custom[msg.i | 0];
+      if (c && G.phase === 'lobby' && (isHost || c[2] === pid)) G.settings.custom.splice(msg.i | 0, 1);
       break;
+    }
     case 'kick':
       if (isHost && msg.target !== G.hostId && player(msg.target)) {
         net.send(msg.target, { t: 'kicked' });
@@ -227,7 +234,7 @@ function removePlayer(pid) {
   G.order = G.order.filter(x => x !== pid);
   const wasImposter = G.imposters.includes(pid);
   G.roundPlayers = G.roundPlayers.filter(x => x !== pid);
-  const midRound = ['answer', 'explain', 'vote', 'guess'].includes(G.phase);
+  const midRound = ['answer', 'explain', 'vote', 'tally', 'guess'].includes(G.phase);
   if (midRound && (wasImposter || G.roundPlayers.length < MIN_PLAYERS)) {
     G.round--;
     if (connectedPlayers().length >= MIN_PLAYERS) startRound(); else G.phase = 'lobby';
@@ -241,18 +248,19 @@ function applySettings(s) {
   const st = G.settings;
   if ([3, 5, 8, 10].includes(s.rounds)) st.rounds = s.rounds;
   if ([1, 2].includes(s.imposters)) st.imposters = s.imposters;
+  if (['all', 'quick'].includes(s.explain)) st.explain = s.explain;
   if (Array.isArray(s.packs)) st.packs = s.packs.filter(k => PACKS[k]).slice(0, 10);
 }
 
 function deckSize() {
-  return G.settings.packs.reduce((n, k) => n + PACKS[k].pairs.length, 0) + G.settings.custom.length;
+  return G.settings.packs.reduce((n, k) => n + (PACKS[k] ? PACKS[k].pairs.length : 0), 0) + G.settings.custom.length;
 }
 
 function drawPair() {
   const sig = G.settings.packs.join(',') + '|' + G.settings.custom.length;
   if (sig !== G.deckSig || !G.deck.length) {
     const keys = [];
-    for (const k of G.settings.packs) PACKS[k].pairs.forEach((_, i) => keys.push(k + ':' + i));
+    for (const k of G.settings.packs) if (PACKS[k]) PACKS[k].pairs.forEach((_, i) => keys.push(k + ':' + i));
     G.settings.custom.forEach((_, i) => keys.push('custom:' + i));
     G.deck = shuffle(keys); G.deckSig = sig;
   }
@@ -262,8 +270,8 @@ function drawPair() {
 
 function allQuestions() {
   const out = [];
-  for (const k of G.settings.packs) for (const pr of PACKS[k].pairs) out.push(...pr);
-  for (const pr of G.settings.custom) out.push(...pr);
+  for (const k of G.settings.packs) if (PACKS[k]) for (const pr of PACKS[k].pairs) out.push(...pr);
+  for (const pr of G.settings.custom) out.push(pr[0], pr[1]);
   if (out.length < 8) for (const pr of PACKS.classic.pairs) out.push(...pr);
   return out;
 }
@@ -273,10 +281,17 @@ function startRound() {
   G.round++;
   const pair = drawPair();
   const flip = Math.random() < 0.5;
-  G.prompt = { real: pair[flip ? 1 : 0], imp: pair[flip ? 0 : 1] };
+  // {name} in a question becomes a random player's name (the same one in both questions)
+  const subject = player(G.roundPlayers[Math.floor(Math.random() * G.roundPlayers.length)]).name;
+  const fill = q => q.replace(/\{name\}/gi, subject);
+  G.prompt = { real: fill(pair[flip ? 1 : 0]), imp: fill(pair[flip ? 0 : 1]), subject };
   const count = G.settings.imposters === 2 && G.roundPlayers.length >= 7 ? 2 : 1;
-  G.imposters = shuffle([...G.roundPlayers]).slice(0, count);
-  for (const id of G.imposters) player(id).stats.imp++;
+  // Whoever has been imposter least (and longest ago) goes next; ties are random.
+  const stat = id => player(id).stats;
+  G.imposters = shuffle([...G.roundPlayers])
+    .sort((a, b) => (stat(a).imp - stat(b).imp) || ((stat(a).lastImp || 0) - (stat(b).lastImp || 0)))
+    .slice(0, count);
+  for (const id of G.imposters) { stat(id).imp++; stat(id).lastImp = G.round; }
   G.answers = {}; G.votes = {}; G.order = []; G.spot = 0; G.guess = null; G.result = null; G.highlight = null; G.ready = {};
   G.phase = 'answer';
 }
@@ -284,6 +299,12 @@ function startRound() {
 function toExplain() {
   for (const t of Object.values(G.answers)) if (player(t)) player(t).stats.picked++;
   G.order = shuffle(activeRoundPlayers().filter(id => G.answers[id]));
+  if (G.settings.explain === 'quick' && G.order.length > 3) {
+    // the rarer your pick, the more suspicious it looks: those players explain
+    const picks = {};
+    for (const t of Object.values(G.answers)) picks[t] = (picks[t] || 0) + 1;
+    G.order = shuffle(G.order.sort((a, b) => picks[G.answers[a]] - picks[G.answers[b]]).slice(0, 3));
+  }
   if (!G.order.length) return toVote();
   G.spot = 0;
   G.phase = 'explain';
@@ -313,10 +334,25 @@ function resolveVote() {
   for (const [id, n] of Object.entries(tally)) if (!G.imposters.includes(id) && player(id)) player(id).stats.accused += n;
   G.result = { tally, outId, gains, caughtId: G.imposters.includes(outId) ? outId : null, guessed: null };
   if (G.result.caughtId) {
-    const decoys = shuffle(allQuestions().filter(q => q !== G.prompt.real && q !== G.prompt.imp)).slice(0, 3);
+    const decoys = shuffle(allQuestions().map(q => q.replace(/\{name\}/gi, G.prompt.subject || 'them')).filter(q => q !== G.prompt.real && q !== G.prompt.imp)).slice(0, 3);
     G.guess = { who: outId, options: shuffle([G.prompt.real, ...decoys]), choice: null };
-    G.phase = 'guess';
-  } else finishRound();
+  }
+  // Votes flip in one at a time, then the verdict follows on its own.
+  G.voteOrder = shuffle(Object.keys(G.votes));
+  G.tallyEnds = now() + tallyMs(G.voteOrder.length);
+  G.phase = 'tally';
+}
+
+const tallyMs = n => (1.5 + n * 0.6 + 2.4) * 1000;
+let tallyTimer = null;
+function armTally() {
+  clearTimeout(tallyTimer);
+  if (G.phase !== 'tally') return;
+  tallyTimer = setTimeout(() => {
+    if (G.phase !== 'tally') return;
+    if (G.result.caughtId) G.phase = 'guess'; else finishRound();
+    broadcast();
+  }, Math.max(0, G.tallyEnds - now()));
 }
 
 function finishRound() {
@@ -332,19 +368,29 @@ function finishRound() {
     else { p.stats.escaped++; gain(id, 3); }
   }
   r.crewWin = !!r.caughtId && !r.guessed && G.imposters.length === 1;
+  r.streaks = [];
+  for (const id of G.roundPlayers) {
+    const p = player(id); if (!p) continue;
+    if (G.imposters.includes(id)) p.stats.impStreak = id === r.caughtId ? 0 : (p.stats.impStreak || 0) + 1;
+    else p.stats.streak = G.imposters.includes(G.votes[id]) ? (p.stats.streak || 0) + 1 : 0;
+    const n = G.imposters.includes(id) ? p.stats.impStreak : p.stats.streak;
+    if (n >= 2) r.streaks.push({ id, n, liar: G.imposters.includes(id) });
+  }
   // "4 of you think Asha is most likely to…" (crew answers only, so it's about the real question)
   const counts = {};
   for (const [voter, t] of Object.entries(G.answers)) if (!G.imposters.includes(voter)) counts[t] = (counts[t] || 0) + 1;
   const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
   G.highlight = best && best[1] >= 2 ? { id: best[0], n: best[1], crew: Object.values(counts).reduce((a, b) => a + b, 0) } : null;
+  if (G.highlight) (G.shame = G.shame || []).push({ ...G.highlight, q: G.prompt.real, round: G.round });
   G.ready = {};
   G.phase = 'result';
 }
 
 function advance() {
   if (lastRound()) { G.titles = computeTitles(); G.phase = 'gameover'; }
+  // never throw away a game in progress: wait for people to reconnect instead
   else if (connectedPlayers().length >= MIN_PLAYERS) startRound();
-  else G.phase = 'lobby';
+  else toastAll(`Waiting for players to reconnect (need ${MIN_PLAYERS})`);
 }
 
 function computeTitles() {
@@ -367,7 +413,7 @@ function resetToLobby() {
   for (const p of G.players) { p.score = 0; for (const k in p.stats) p.stats[k] = 0; }
   G.players = G.players.filter(p => p.connected);
   Object.assign(G, { phase: 'lobby', round: 0, prompt: null, imposters: [], roundPlayers: [], answers: {}, votes: {},
-    order: [], guess: null, result: null, highlight: null, ready: {}, titles: null });
+    order: [], guess: null, result: null, highlight: null, ready: {}, titles: null, shame: [] });
 }
 
 function checkProgress() {
@@ -393,7 +439,7 @@ function viewFor(pid) {
   const inRound = G.roundPlayers.includes(pid);
   const v = { code: G.code, phase: G.phase, hostId: G.hostId, me: pid, round: G.round, rounds: G.settings.rounds,
     settings: G.settings, deckSize: deckSize(),
-    players: G.players.map(({ id, name, score, connected }) => ({ id, name, score, connected })),
+    players: G.players.map(({ id, name, score, connected, stats }) => ({ id, name, score, connected, streak: stats.streak || 0, impStreak: stats.impStreak || 0 })),
     roundPlayers: G.roundPlayers, inRound };
   const ph = G.phase;
   if (ph !== 'lobby' && ph !== 'gameover') {
@@ -401,7 +447,8 @@ function viewFor(pid) {
     v.answered = Object.keys(G.answers);
     v.myAnswer = G.answers[pid] || null;
   }
-  if (['explain', 'vote', 'guess', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
+  if (['explain', 'vote', 'tally', 'guess', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
+  if (ph === 'tally') { v.votes = G.votes; v.voteOrder = G.voteOrder; v.outId = G.result.outId; }
   if (ph === 'explain') { v.order = G.order; v.spot = G.spot; }
   if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; }
   if (ph === 'guess') {
@@ -412,7 +459,7 @@ function viewFor(pid) {
     v.result = G.result; v.imposters = G.imposters; v.imposterQuestion = G.prompt.imp; v.votes = G.votes;
     v.highlight = G.highlight; v.ready = Object.keys(G.ready); v.last = lastRound();
   }
-  if (ph === 'gameover') v.titles = G.titles;
+  if (ph === 'gameover') { v.titles = G.titles; v.shame = G.shame || []; }
   return v;
 }
 
@@ -423,6 +470,7 @@ function sendPhotos() {
 
 function broadcast() {
   if (!net) return;
+  armTally();
   save();
   for (const p of G.players) {
     if (p.id === myId) receive(viewFor(p.id));
@@ -458,8 +506,18 @@ function resumeHosting() {
 // ======================================================================
 const link = { code: '', joined: false, lastHeard: 0, reconnecting: false, since: 0, retry: null, joinTimer: null };
 
+// Remember which player this phone is in each room, so reopening the link keeps your seat and score.
+function takeSeat(code) {
+  if (LOCAL) return;   // tabs share localStorage in local test mode
+  const key = 'wmlt-seat-' + code;
+  const saved = localStorage.getItem(key);
+  if (saved) myId = saved; else localStorage.setItem(key, myId);
+  sessionStorage.setItem('pid', myId);
+}
+
 function joinRoom(code) {
   link.code = code.trim().toUpperCase();
+  takeSeat(link.code);
   link.joined = false; link.reconnecting = false;
   role = 'client'; view = null; errorMsg = '';
   status = 'Joining room ' + link.code + '…'; render();
@@ -565,6 +623,12 @@ function av(id, cls = '') {
   const n = nameOf(id);
   return `<span class="av ${cls}" style="background:${colorFor(id)}">${esc((n[0] || '?').toUpperCase())}</span>`;
 }
+function badge(id) {
+  const p = view && view.players.find(x => x.id === id);
+  if (!p) return '';
+  return (p.streak >= 2 ? `<span class="streak" title="Caught the imposter ${p.streak} rounds in a row">🔥${p.streak}</span>` : '')
+    + (p.impStreak >= 2 ? `<span class="streak liar" title="Escaped ${p.impStreak} rounds in a row">🍀${p.impStreak}</span>` : '');
+}
 function nameOf(id) { const p = view && view.players.find(x => x.id === id); return p ? p.name : '?'; }
 const joinUrl = code => location.origin + location.pathname + '?room=' + code + (LOCAL ? '&local=1' : '');
 const mlt = q => 'Who is most likely to ' + esc(q) + '?';
@@ -614,8 +678,8 @@ function renderGame() {
   if (v.phase === 'lobby') body = lobby(v, isHost);
   else if (v.phase === 'gameover') body = gameOver(v, isHost);
   else if (!v.inRound) body = spectator(v);
-  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, guess: guessScreen, result: resultScreen }[v.phase](v, isHost);
-  const reacts = ['explain', 'vote', 'guess', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
+  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, tally: tallyScreen, guess: guessScreen, result: resultScreen }[v.phase](v, isHost);
+  const reacts = ['explain', 'vote', 'tally', 'guess', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
     ? `<nav class="reactbar">${REACTIONS.map(e => `<button data-a="react" data-e="${e}">${e}</button>`).join('')}</nav>` : '';
   app.className = (fresh && !REDUCED ? 'enter ' : '') + 'ph-' + v.phase;
   app.innerHTML = header + body + reacts;
@@ -632,6 +696,11 @@ function phaseSounds(v) {
   if (v.phase === 'answer' && inR) { Sound.play('whoosh'); Sound.play('deal', 1.05); }
   if (v.phase === 'explain') { Sound.play('whoosh'); Sound.play('deal', 1.05); v.roundPlayers.forEach((_, i) => Sound.play('tap', 1.9 + i * 0.35)); }
   if (v.phase === 'vote') Sound.play('pop');
+  if (v.phase === 'tally') {
+    Sound.play('whoosh');
+    v.voteOrder.forEach((_, i) => Sound.play('deal', 1.5 + i * 0.6));
+    Sound.play('stamp', 1.5 + v.voteOrder.length * 0.6 + 0.3);
+  }
   if (v.phase === 'guess') { Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9); }
   if (v.phase === 'result') {
     const r = v.result, fromGuess = !!r.caughtId;
@@ -702,7 +771,8 @@ function lobby(v, isHost) {
       ${v.players.map(p => `<li class="${p.connected ? '' : 'off'}${seenPlayers.has(p.id) ? '' : ' new'}"><span class="who">${av(p.id)}${esc(p.name)}${p.id === v.hostId ? ' <span class="crown">👑</span>' : ''}${p.id === v.me ? ' <span class="tag">(you)</span>' : ''}</span>
         ${isHost && p.id !== v.me ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button>` : `<span class="tag">${p.connected ? '' : 'offline'}</span>`}</li>`).join('')}
     </ul>${need > 0 ? `<p class="tag center waitmore">Waiting for ${plural(need, 'more player')}…</p>` : ''}</div>
-    ${isHost ? settingsCard(v) : `<div class="card"><h2>Game settings</h2><p class="mute">${st.rounds} rounds · ${st.packs.map(k => PACKS[k].emoji + ' ' + PACKS[k].name).join(', ')}${st.custom.length ? ` · ✏️ ${st.custom.length} custom` : ''}</p></div>`}
+    ${jokesCard(v, isHost)}
+    ${isHost ? settingsCard(v) : `<div class="card"><h2>Game settings</h2><p class="mute">${st.rounds} rounds · ${st.explain === 'quick' ? 'quick explain' : 'everyone explains'} · ${st.packs.filter(k => PACKS[k]).map(k => PACKS[k].emoji + ' ' + PACKS[k].name).join(', ')}</p></div>`}
     ${isHost
       ? `<button class="go" data-a="start" ${n < MIN_PLAYERS || !v.deckSize ? 'disabled' : ''}>${n < MIN_PLAYERS ? `Need ${plural(need, 'more player')}` : !v.deckSize ? 'Pick a question pack' : 'Start game'}</button>
          <p class="tag center">You're hosting. Keep this screen open during the game.</p>`
@@ -722,18 +792,33 @@ function settingsCard(v) {
     ${st.imposters === 2 ? `<p class="tag">${n >= 7 ? 'Two imposters with 7+ players.' : `Two imposters starts at 7 players (${n} now). Until then there's one.`}</p>` : ''}
     <div class="label">Question packs</div>
     <div class="chips">${Object.entries(PACKS).map(([k, p]) => `<button class="chip ${st.packs.includes(k) ? 'on' : ''}" data-a="pack" data-k="${k}">${p.emoji} ${p.name}</button>`).join('')}</div>
-    <details class="custom" ${st.custom.length ? 'open' : ''}><summary>✏️ Your own questions${st.custom.length ? ` (${st.custom.length})` : ''}</summary>
-      <p class="tag">Inside jokes work best. Make the two questions point at opposite kinds of people, so the imposter's pick stands out and they have to bluff.</p>
-      ${st.custom.map((c, i) => `<div class="cq"><div><b>${esc(c[0])}</b><span>vs ${esc(c[1])}</span></div><button class="x" data-a="delCustom" data-i="${i}" aria-label="Remove">✕</button></div>`).join('')}
-      <input id="cReal" maxlength="90" placeholder="Most likely to… (everyone)">
-      <input id="cImp" maxlength="90" placeholder="Most likely to… (imposter)">
-      <button class="alt" data-a="addCustom">Add question</button>
-    </details></div>`;
+    <div class="label">Explain turns</div>${seg('explain', st.explain || 'all', ['all', 'quick'], x => x === 'all' ? 'Everyone' : 'Quick · 3 most sus')}
+    ${st.explain === 'quick' ? `<p class="tag">Only the 3 players with the most unusual picks explain. Good for big groups.</p>` : ''}
+  </div>`;
+}
+
+// Everyone can add up to 3 inside-joke questions. Players only see their own (no spoilers); the host sees all.
+function jokesCard(v, isHost) {
+  const all = v.settings.custom.map((c, i) => ({ real: c[0], imp: c[1], by: c[2], i }));
+  const mine = all.filter(c => c.by === v.me);
+  const shown = isHost ? all : mine;
+  const others = all.length - mine.length;
+  const canAdd = isHost || mine.length < 3;
+  return `<div class="card jokes"><h2>✏️ Inside jokes${all.length ? ` <span class="count">${all.length}</span>` : ''}</h2>
+    <p class="tag">Add questions about your group. Make the two point at opposite kinds of people, so the imposter has to bluff.</p>
+    ${shown.map(c => `<div class="cq">${c.by ? av(c.by, 'sm') : ''}<div><b>…${esc(c.real)}?</b><span>vs …${esc(c.imp)}?</span></div>${isHost || c.by === v.me ? `<button class="x" data-a="delCustom" data-i="${c.i}" aria-label="Remove">✕</button>` : ''}</div>`).join('')}
+    ${!isHost && others ? `<p class="tag">+ ${plural(others, 'secret question')} from others 🤫</p>` : ''}
+    ${canAdd ? `<details ${all.length ? '' : 'open'}><summary>Add a question</summary>
+      <p class="tag">Tip: write <b>{name}</b> and a random player's name gets dropped in, e.g. "borrow {name}'s charger".</p>
+      <input id="cReal" maxlength="90" placeholder="Most likely to… (everyone gets this)">
+      <input id="cImp" maxlength="90" placeholder="Most likely to… (the imposter gets this)">
+      <button class="alt" data-a="addCustom">Add question</button></details>` : `<p class="tag">You've added 3, nice.</p>`}
+  </div>`;
 }
 
 // ---------- round screens ----------
 function pickGrid(ids, selected, action) {
-  return `<div class="grid">${ids.map((id, i) => `<button class="${id === selected ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}</span></button>`).join('')}</div>`;
+  return `<div class="grid">${ids.map((id, i) => `<button class="${id === selected ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}${badge(id)}</span></button>`).join('')}</div>`;
 }
 
 function waitingFor(v, doneIds, isHost) {
@@ -803,6 +888,26 @@ function voteStatus(v, isHost) {
   </div>`;
 }
 
+// Blind reveal: each vote flips in one at a time, then the most-voted player is stamped.
+function tallyScreen(v) {
+  const n = v.voteOrder.length;
+  const pos = {}; v.voteOrder.forEach((voter, i) => { pos[voter] = i; });
+  const end = 1.5 + n * 0.6;
+  const rows = v.roundPlayers.map(id => {
+    const voters = v.voteOrder.filter(voter => v.votes[voter] === id);
+    return `<li class="trow ${id === v.outId ? 'out' : ''}"><span class="who">${av(id)}${esc(nameOf(id))}${badge(id)}</span>
+      <div class="voters">${voters.map(voter => `<span class="vchip flipin" style="--d:${pos[voter]}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div></li>`;
+  }).join('');
+  return `
+    <div class="flash"><div>The votes are in</div></div>
+    <div class="card qcard"><div class="q"><small>The question was</small>${mlt(v.realQuestion)}</div></div>
+    <div class="card"><h2>Who voted for who</h2><ul class="list tally" style="--end:${end}s">${rows}</ul></div>
+    <div class="card center outcard" style="--end:${end}s">
+      ${v.outId ? `<div class="label">Most votes</div><div class="outname">${av(v.outId, 'lg')}<b>${esc(nameOf(v.outId))}</b></div><p class="tag">But were they the imposter…?</p>`
+        : `<div class="big warm">It's a tie!</div><p class="tag">Nobody gets voted out…</p>`}
+    </div>`;
+}
+
 function guessScreen(v, isHost) {
   const who = v.guess.who;
   const mine = who === v.me;
@@ -840,6 +945,7 @@ function resultScreen(v, isHost) {
     <div class="card verdict"><div class="center imp">${imps.map(id => av(id, 'xl')).join('')}</div>
       ${stamp}<p class="center">${line}</p>
       <div class="qpair"><div><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div><div><small>Everyone else</small>${mlt(v.realQuestion)}</div></div></div>
+    ${streakCard(r.streaks)}
     ${h ? `<div class="card highlight"><div class="label">The group has spoken</div>
       <div class="hl">${av(h.id, 'lg')}<div><b>${h.n} of ${h.crew}</b> of you think <b>${esc(nameOf(h.id))}</b> is most likely to ${esc(v.realQuestion)}.</div></div></div>` : ''}
     <div class="card"><h2>Who voted for who</h2><ul class="list">
@@ -859,10 +965,22 @@ function resultScreen(v, isHost) {
     </div>`;
 }
 
+// Group matching streaks so 4 people on a 2-round streak is one line, not four.
+function streakCard(streaks) {
+  if (!streaks || !streaks.length) return '';
+  const groups = {};
+  for (const st of streaks) (groups[(st.liar ? 'L' : 'C') + st.n] ||= []).push(st);
+  const names = ids => { const n = ids.map(id => `<b>${esc(nameOf(id))}</b>`); return n.length > 1 ? n.slice(0, -1).join(', ') + ' & ' + n[n.length - 1] : n[0]; };
+  return `<div class="card streaks">${Object.values(groups).sort((a, b) => b[0].n - a[0].n).map(g => {
+    const ids = g.map(st => st.id), many = ids.length > 1, { n, liar } = g[0];
+    return `<div class="hl"><span class="faces">${ids.map(id => av(id, 'sm')).join('')}</span><div>${names(ids)} ${many ? 'are' : 'is'} ${liar ? `a lucky liar 🍀 <b>${n} escapes in a row</b>` : `on fire 🔥 <b>${n} catches in a row</b>`}</div></div>`;
+  }).join('')}</div>`;
+}
+
 function scoreboard(v, gains = {}, isHost = false) {
   const ps = [...v.players].sort((a, b) => b.score - a.score);
   return `<div class="card"><h2>Scores</h2><ul class="list">
-    ${ps.map((p, i) => `<li class="${p.connected ? '' : 'off'}" style="--i:${i}"><span class="who"><span class="rank">${i + 1}</span>${av(p.id)}${esc(p.name)}</span>
+    ${ps.map((p, i) => `<li class="${p.connected ? '' : 'off'}" style="--i:${i}"><span class="who"><span class="rank">${i + 1}</span>${av(p.id)}${esc(p.name)}${badge(p.id)}</span>
       <span class="score">${gains[p.id] ? `<span class="gain">+${gains[p.id]}</span>` : ''}<b>${p.score}</b>${isHost && p.id !== v.me && !p.connected ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove">✕</button>` : ''}</span></li>`).join('')}</ul></div>`;
 }
 
@@ -878,6 +996,7 @@ function gameOver(v, isHost) {
     <div class="podium">${pod.map(([p, n, c]) => `<div class="pcol ${c}"><div class="pav">${n === 1 ? '<span class="crown">👑</span>' : ''}${av(p.id, n === 1 ? 'xl' : 'lg')}</div>
       <div class="pname">${esc(p.name)}</div><div class="pblock"><b>${n}</b><span>${p.score} pts</span></div></div>`).join('')}</div>
     ${v.titles.length ? `<div class="card titles"><h2>Awards</h2>${v.titles.map((t, i) => `<div class="award" style="--i:${i}"><span class="ae">${t.emoji}</span><div><b>${esc(t.title)}</b><span class="tag">${esc(t.detail)}</span></div><span class="who">${av(t.id, 'sm')}${esc(nameOf(t.id))}</span></div>`).join('')}</div>` : ''}
+    ${v.shame.length ? `<div class="card shame"><h2>Hall of Shame 🏛️</h2>${v.shame.map((x, i) => `<div class="shamerow" style="--i:${i}">${av(x.id, 'sm')}<div><b>${x.n} of ${x.crew}</b> think <b>${esc(nameOf(x.id))}</b> is most likely to ${esc(x.q)}.</div></div>`).join('')}</div>` : ''}
     ${scoreboard(v)}
     <button class="go" data-a="shareCard">Share results 📸</button>
     ${isHost ? `<button class="alt" data-a="again">Play again with this group</button>` : `<p class="tag center">The host can start a new game.</p>`}`;
@@ -946,7 +1065,7 @@ app.addEventListener('click', async e => {
       history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); render(); break;
     case 'mute': Sound.toggle(); render(); break;
     case 'react': Sound.play('react'); act({ t: 'react', e: b.dataset.e }); b.animate([{ transform: 'scale(1.4)' }, { transform: 'scale(1)' }], 250); break;
-    case 'set': act({ t: 'settings', s: { [b.dataset.k]: +b.dataset.v } }); break;
+    case 'set': { const raw = b.dataset.v; act({ t: 'settings', s: { [b.dataset.k]: isNaN(+raw) ? raw : +raw } }); break; }
     case 'pack': {
       const packs = st.packs.includes(b.dataset.k) ? st.packs.filter(k => k !== b.dataset.k) : [...st.packs, b.dataset.k];
       act({ t: 'settings', s: { packs } }); break;
