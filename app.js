@@ -6,8 +6,6 @@ const qs = new URLSearchParams(location.search);
 const LOCAL = qs.has('local');
 const PREFIX = 'wmlt-v2-';
 const MIN_PLAYERS = 3;
-const EXPLAIN_SECS = 15;
-const GUESS_SECS = 20;
 const PING_MS = 4000;
 const STALE_MS = 15000;
 const RECONNECT_GIVE_UP_MS = 120000;
@@ -37,7 +35,6 @@ let G = null;           // full game state (host only)
 let status = '';
 let errorMsg = '';
 let roomToJoin = (qs.get('room') || '').toUpperCase();
-const ends = {};        // local deadlines for timers: spot, vote, guess
 
 // ======================================================================
 // Networking
@@ -87,12 +84,12 @@ function clientNet(code, onMsg, onReady, onFail) {
 // ======================================================================
 // Host: game engine
 // ======================================================================
-const DEFAULT_SETTINGS = { rounds: 5, discuss: 90, imposters: 1, packs: ['classic'], custom: [] };
+const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, packs: ['classic'], custom: [] };
 
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
     players: [], photos: {}, round: 0, deck: [], deckSig: '', prompt: null, imposters: [], roundPlayers: [],
-    answers: {}, votes: {}, order: [], spot: 0, spotEnds: 0, voteEnds: 0, guess: null, result: null,
+    answers: {}, votes: {}, order: [], spot: 0, guess: null, result: null,
     highlight: null, ready: {}, titles: null };
 }
 
@@ -110,7 +107,7 @@ function startHosting(resumed) {
   let attempts = 0;
   const open = () => {
     net = hostNet(G.code, hostHandle,
-      () => { status = ''; keepAwake(); history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); armTimer(); broadcast(); },
+      () => { status = ''; keepAwake(); history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); broadcast(); },
       err => {
         if (err && err.type === 'unavailable-id') {
           // On resume, the signalling server can hold the old id for a few seconds.
@@ -191,7 +188,7 @@ function hostHandle(pid, msg) {
       if (G.phase === 'answer' && G.roundPlayers.includes(pid) && G.roundPlayers.includes(msg.target)) G.answers[pid] = msg.target;
       break;
     case 'doneExplain':
-      if (G.phase === 'explain' && (pid === G.order[G.spot] || isHost)) nextSpot();
+      if (G.phase === 'explain' && isHost) nextSpot();
       break;
     case 'vote':
       if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
@@ -213,6 +210,7 @@ function hostHandle(pid, msg) {
       if (G.phase === 'answer') toExplain();
       else if (G.phase === 'explain') nextSpot();
       else if (G.phase === 'vote') resolveVote();
+      else if (G.phase === 'guess') finishRound();
       break;
     case 'again':
       if (isHost && G.phase === 'gameover') resetToLobby();
@@ -242,7 +240,6 @@ function applySettings(s) {
   if (!s || typeof s !== 'object') return;
   const st = G.settings;
   if ([3, 5, 8, 10].includes(s.rounds)) st.rounds = s.rounds;
-  if ([60, 90, 120].includes(s.discuss)) st.discuss = s.discuss;
   if ([1, 2].includes(s.imposters)) st.imposters = s.imposters;
   if (Array.isArray(s.packs)) st.packs = s.packs.filter(k => PACKS[k]).slice(0, 10);
 }
@@ -289,20 +286,16 @@ function toExplain() {
   G.order = shuffle(activeRoundPlayers().filter(id => G.answers[id]));
   if (!G.order.length) return toVote();
   G.spot = 0;
-  // the first turn waits for the "picks are in" reveal to finish playing
-  G.spotEnds = now() + (2.2 + 0.35 * G.roundPlayers.length + EXPLAIN_SECS) * 1000;
   G.phase = 'explain';
 }
 
 function nextSpot() {
   G.spot++;
   if (G.spot >= G.order.length) return toVote();
-  G.spotEnds = now() + EXPLAIN_SECS * 1000;
 }
 
 function toVote() {
   G.votes = {};
-  G.voteEnds = now() + G.settings.discuss * 1000;
   G.phase = 'vote';
 }
 
@@ -321,7 +314,7 @@ function resolveVote() {
   G.result = { tally, outId, gains, caughtId: G.imposters.includes(outId) ? outId : null, guessed: null };
   if (G.result.caughtId) {
     const decoys = shuffle(allQuestions().filter(q => q !== G.prompt.real && q !== G.prompt.imp)).slice(0, 3);
-    G.guess = { who: outId, options: shuffle([G.prompt.real, ...decoys]), choice: null, ends: now() + (3.2 + GUESS_SECS) * 1000 };
+    G.guess = { who: outId, options: shuffle([G.prompt.real, ...decoys]), choice: null };
     G.phase = 'guess';
   } else finishRound();
 }
@@ -380,25 +373,10 @@ function resetToLobby() {
 function checkProgress() {
   const active = activeRoundPlayers();
   if (G.phase === 'answer' && active.length && active.every(id => id in G.answers)) toExplain();
-  if (G.phase === 'vote' && active.length && active.every(id => id in G.votes)) resolveVote();
   if (G.phase === 'result') {
     const cp = connectedPlayers();
     if (cp.length >= MIN_PLAYERS && cp.every(p => G.ready[p.id])) advance();
   }
-}
-
-// One timer drives whatever deadline the current phase has.
-let phaseTimer = null;
-function armTimer() {
-  clearTimeout(phaseTimer);
-  const due = G.phase === 'explain' ? G.spotEnds : G.phase === 'vote' ? G.voteEnds : G.phase === 'guess' ? G.guess.ends : 0;
-  if (!due) return;
-  phaseTimer = setTimeout(() => {
-    if (G.phase === 'explain') nextSpot();
-    else if (G.phase === 'vote') resolveVote();
-    else if (G.phase === 'guess') finishRound();
-    broadcast();
-  }, Math.max(0, due - now()));
 }
 
 // Mark players who stopped pinging as offline so the game doesn't wait on them.
@@ -424,10 +402,10 @@ function viewFor(pid) {
     v.myAnswer = G.answers[pid] || null;
   }
   if (['explain', 'vote', 'guess', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
-  if (ph === 'explain') { v.order = G.order; v.spot = G.spot; v.spotLeft = Math.max(0, G.spotEnds - now()); }
-  if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; v.voteLeft = Math.max(0, G.voteEnds - now()); }
+  if (ph === 'explain') { v.order = G.order; v.spot = G.spot; }
+  if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; }
   if (ph === 'guess') {
-    v.guess = { who: G.guess.who, options: G.guess.options, left: Math.max(0, G.guess.ends - now()) };
+    v.guess = { who: G.guess.who, options: G.guess.options };
     v.result = { tally: G.result.tally, outId: G.result.outId };
   }
   if (ph === 'result') {
@@ -445,7 +423,6 @@ function sendPhotos() {
 
 function broadcast() {
   if (!net) return;
-  armTimer();
   save();
   for (const p of G.players) {
     if (p.id === myId) receive(viewFor(p.id));
@@ -539,9 +516,6 @@ document.addEventListener('visibilitychange', () => {
 
 function receive(v) {
   view = v;
-  if (v.spotLeft !== undefined) ends.spot = now() + v.spotLeft;
-  if (v.voteLeft !== undefined) ends.vote = now() + v.voteLeft;
-  if (v.guess) ends.guess = now() + v.guess.left;
   render();
 }
 
@@ -611,7 +585,6 @@ function render() {
   else renderGame();
   restoreInputs(keep);
   document.body.classList.toggle('reacting', !!document.querySelector('.reactbar'));
-  tick();
 }
 
 // Keep typed text and focus when a state update re-renders the screen.
@@ -729,7 +702,7 @@ function lobby(v, isHost) {
       ${v.players.map(p => `<li class="${p.connected ? '' : 'off'}${seenPlayers.has(p.id) ? '' : ' new'}"><span class="who">${av(p.id)}${esc(p.name)}${p.id === v.hostId ? ' <span class="crown">👑</span>' : ''}${p.id === v.me ? ' <span class="tag">(you)</span>' : ''}</span>
         ${isHost && p.id !== v.me ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button>` : `<span class="tag">${p.connected ? '' : 'offline'}</span>`}</li>`).join('')}
     </ul>${need > 0 ? `<p class="tag center waitmore">Waiting for ${plural(need, 'more player')}…</p>` : ''}</div>
-    ${isHost ? settingsCard(v) : `<div class="card"><h2>Game settings</h2><p class="mute">${st.rounds} rounds · ${st.discuss}s to discuss · ${st.packs.map(k => PACKS[k].emoji + ' ' + PACKS[k].name).join(', ')}${st.custom.length ? ` · ✏️ ${st.custom.length} custom` : ''}</p></div>`}
+    ${isHost ? settingsCard(v) : `<div class="card"><h2>Game settings</h2><p class="mute">${st.rounds} rounds · ${st.packs.map(k => PACKS[k].emoji + ' ' + PACKS[k].name).join(', ')}${st.custom.length ? ` · ✏️ ${st.custom.length} custom` : ''}</p></div>`}
     ${isHost
       ? `<button class="go" data-a="start" ${n < MIN_PLAYERS || !v.deckSize ? 'disabled' : ''}>${n < MIN_PLAYERS ? `Need ${plural(need, 'more player')}` : !v.deckSize ? 'Pick a question pack' : 'Start game'}</button>
          <p class="tag center">You're hosting. Keep this screen open during the game.</p>`
@@ -745,7 +718,6 @@ function settingsCard(v) {
   const n = v.players.filter(p => p.connected).length;
   return `<div class="card settings"><h2>Game settings</h2>
     <div class="label">Rounds</div>${seg('rounds', st.rounds, [3, 5, 8, 10])}
-    <div class="label">Discussion time</div>${seg('discuss', st.discuss, [60, 90, 120], s => s === 120 ? '2 min' : s + 's')}
     <div class="label">Imposters</div>${seg('imposters', st.imposters, [1, 2])}
     ${st.imposters === 2 ? `<p class="tag">${n >= 7 ? 'Two imposters with 7+ players.' : `Two imposters starts at 7 players (${n} now). Until then there's one.`}</p>` : ''}
     <div class="label">Question packs</div>
@@ -802,9 +774,10 @@ function explainScreen(v, isHost) {
     <div class="card spot ${spotNew ? 'spotnew' : ''}" style="--n:${v.roundPlayers.length}">
       <div class="spothead">${av(cur, 'lg')}<div><div class="label">${mine ? 'Your turn' : 'Explaining'} · ${v.spot + 1}/${v.order.length}</div>
         <div class="spotname">${mine ? 'Why did you pick' : esc(nameOf(cur)) + ' picked'} ${v.answers[cur] ? `<span class="who">${av(v.answers[cur], 'sm')}<b>${esc(nameOf(v.answers[cur]))}</b></span>` : '…'}${mine ? '?' : ''}</div></div>
-        <div class="ring" data-t="spot" data-total="${EXPLAIN_SECS}"><span></span></div></div>
-      ${mine ? `<p class="hint">Explain out loud, then tap done.</p><button data-a="doneExplain">Done</button>`
-        : isHost ? `<button class="link" data-a="doneExplain">Next player →</button>` : ''}
+        </div>
+      ${mine ? `<p class="hint">Explain out loud. Take your time.</p>` : ''}
+      ${isHost ? `<button class="go" data-a="doneExplain">${v.spot + 1 < v.order.length ? `Next: ${esc(nameOf(v.order[v.spot + 1]))} →` : 'Everyone’s explained. Start voting →'}</button>`
+        : `<p class="tag center">The host moves to the next player.</p>`}
     </div>
     <div class="card"><h2>Everyone's picks</h2>${picksList(v, cur, v.spot)}</div>`;
 }
@@ -813,14 +786,24 @@ function voteScreen(v, isHost) {
   return `
     <div class="card qcard"><div class="q"><small>Vote</small>Who's the imposter?</div>
       <div class="tag">The question was: ${mlt(v.realQuestion)}</div>
-      <div class="bar" data-t="vote" data-total="${v.settings.discuss}"><span></span></div>
-      <div class="cd" data-t="vote"></div></div>
+      <div class="tag">Discuss as long as you like. You can change your vote until the host reveals.</div></div>
     ${pickGrid(v.roundPlayers.filter(id => id !== v.me), v.myVote, 'vote')}
-    ${waitingFor(v, v.voted, isHost)}
+    ${voteStatus(v, isHost)}
     <div class="card"><h2>Picks</h2>${picksList(v)}</div>`;
 }
 
-function guessScreen(v) {
+function voteStatus(v, isHost) {
+  const done = v.voted.filter(id => v.roundPlayers.includes(id)).length;
+  const all = done >= v.roundPlayers.length;
+  return `<div class="card center votestatus">
+    <div class="faces big">${v.roundPlayers.map(id => `<span class="rf ${v.voted.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
+    <p class="tag">${all ? 'Everyone has voted.' : `${done}/${v.roundPlayers.length} voted`}</p>
+    ${isHost ? `<button class="${all ? 'go' : 'alt'}" data-a="skip" ${done ? '' : 'disabled'}>${all ? 'Reveal the imposter 🎭' : 'Close voting and reveal'}</button>`
+      : `<p class="tag">${all ? 'Waiting for the host to reveal…' : 'The host reveals when everyone’s ready.'}</p>`}
+  </div>`;
+}
+
+function guessScreen(v, isHost) {
   const who = v.guess.who;
   const mine = who === v.me;
   return `
@@ -831,8 +814,9 @@ function guessScreen(v) {
     <div class="card lastchance">
       <div class="row"><div><div class="label">Last chance · +2 if right</div>
         <h2>${mine ? 'What was the real question?' : `${esc(nameOf(who))} is guessing the real question…`}</h2></div>
-        <div class="ring" data-t="guess" data-total="${GUESS_SECS}"><span></span></div></div>
+        </div>
       <div class="opts">${v.guess.options.map((q, i) => `<button class="opt" style="--i:${i}" data-a="guess" data-i="${i}" ${mine ? '' : 'disabled'}>…${esc(q)}?</button>`).join('')}</div>
+      ${isHost && !mine ? `<button class="link" data-a="skip">Skip their guess</button>` : ''}
     </div>`;
 }
 
@@ -893,28 +877,6 @@ function gameOver(v, isHost) {
     <button class="go" data-a="shareCard">Share results 📸</button>
     ${isHost ? `<button class="alt" data-a="again">Play again with this group</button>` : `<p class="tag center">The host can start a new game.</p>`}`;
 }
-
-// Timers (rings, bars, countdowns) update in place between renders.
-let lastTickSec = -1;
-function tick() {
-  let urgent = null;
-  document.querySelectorAll('[data-t]').forEach(el => {
-    const left = Math.max(0, (ends[el.dataset.t] || 0) - now());
-    const s = Math.ceil(left / 1000);
-    const total = +el.dataset.total || 0;
-    if (el.classList.contains('cd')) el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
-    else {
-      const p = total ? Math.min(1, left / (total * 1000)) : 0;
-      el.style.setProperty('--p', p);
-      if (el.classList.contains('ring')) el.firstElementChild.textContent = Math.min(s, total);
-    }
-    el.classList.toggle('hurry', s <= 10 && s > 0);
-    if (s <= 5 && s > 0) urgent = s;
-  });
-  if (urgent !== null && urgent !== lastTickSec) Sound.play('tick');
-  lastTickSec = urgent === null ? -1 : urgent;
-}
-setInterval(tick, 200);
 
 // ======================================================================
 // Photo: crop to a square and shrink so it's tiny to send
