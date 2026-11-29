@@ -842,8 +842,13 @@ function resultScreen(v, isHost) {
       <div class="qpair"><div><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div><div><small>Everyone else</small>${mlt(v.realQuestion)}</div></div></div>
     ${h ? `<div class="card highlight"><div class="label">The group has spoken</div>
       <div class="hl">${av(h.id, 'lg')}<div><b>${h.n} of ${h.crew}</b> of you think <b>${esc(nameOf(h.id))}</b> is most likely to ${esc(v.realQuestion)}.</div></div></div>` : ''}
-    <div class="card"><h2>Votes</h2><ul class="list">
-      ${tally.map(([id, n], i) => `<li class="vrow" style="--i:${i};--w:${n / most * 100}%"><span class="who">${av(id)}${esc(nameOf(id))}${imps.includes(id) ? ' 😈' : ''}</span><span>${plural(n, 'vote')}</span></li>`).join('')}
+    <div class="card"><h2>Who voted for who</h2><ul class="list">
+      ${tally.map(([id, n], i) => {
+        const voters = Object.keys(v.votes).filter(voter => v.votes[voter] === id);
+        return `<li class="vrow" style="--i:${i};--w:${n / most * 100}%"><span class="who">${av(id)}${esc(nameOf(id))}${imps.includes(id) ? ' 😈' : ''}</span><span class="vcount">${plural(n, 'vote')}</span>
+          ${voters.length ? `<div class="voters">${voters.map(voter => `<span class="vchip ${imps.includes(id) ? 'right' : ''}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div>` : ''}</li>`;
+      }).join('')}
+      ${(() => { const none = v.roundPlayers.filter(id => !(id in v.votes)); return none.length ? `<li class="novote"><span class="tag">Didn't vote: ${none.map(id => esc(nameOf(id))).join(', ')}</span></li>` : ''; })()}
     </ul></div>
     ${scoreboard(v, r.gains, isHost)}
     <div class="card readycard">
