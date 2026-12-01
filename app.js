@@ -82,7 +82,7 @@ function clientNet(code, onMsg, onReady, onFail) {
 // ======================================================================
 // Host: game engine
 // ======================================================================
-const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['personal', 'spicy', 'classic'], custom: [] };
+const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['personal', 'spicy', 'marvel', 'classic'], custom: [] };
 
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
