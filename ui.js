@@ -25,18 +25,12 @@ const ICONS = {
 const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 // ---------------------------------------------------------------------------
-// Logo: a chunky hand pointing at someone (the whole game in one gesture)
+// Logo: a hand pointing at someone (the whole game in one gesture)
 // ---------------------------------------------------------------------------
-const HAND = `<svg class="hand" viewBox="0 0 124 100" aria-hidden="true">
-  <g stroke="#001219" stroke-width="5" stroke-linejoin="round">
-    <rect x="2" y="34" width="18" height="46" rx="5" fill="#005f73"/>
-    <rect x="16" y="28" width="50" height="56" rx="17" fill="#bb3e03"/>
-    <rect x="46" y="27" width="74" height="21" rx="10.5" fill="#bb3e03"/>
-    <rect x="44" y="45" width="28" height="15" rx="7.5" fill="#bb3e03"/>
-    <rect x="44" y="58" width="27" height="15" rx="7.5" fill="#bb3e03"/>
-    <rect x="42" y="71" width="24" height="14" rx="7" fill="#bb3e03"/>
-    <rect x="28" y="10" width="17" height="30" rx="8.5" fill="#bb3e03"/>
-  </g></svg>`;
+const HAND_PATH = 'M20 47c0-8 5-13 13-13h12l4.5-8.2c1.8-3.3 6.4-3.7 8.6-.7 1.4 1.9 1.4 4.5.1 6.4L56.5 34H83c5 0 9 3.6 9 8.2S88 50 83 50H62.5c3.4 0 6 2.6 6 5.9s-2.6 5.9-6 5.9h-1.6c3 .3 5.3 2.8 5.3 5.8s-2.6 5.9-6 5.9h-2.3c2.5.5 4.4 2.7 4.4 5.3 0 3-2.4 5.4-5.4 5.4H33c-7.2 0-13-5.8-13-13z';
+// The mark: one cream silhouette on a rust tile. Same drawing as the app icon (icon.png).
+const HAND = `<svg class="hand" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="24" fill="#bb3e03"/>
+  <path transform="translate(50 50) scale(.84) translate(-56 -51.5)" fill="#e9d8a6" d="${HAND_PATH}"/></svg>`;
 const logo = (size = '') => `<div class="logo ${size}">${HAND}<h1>Who’s Most<br><span>Likely To</span></h1></div>`;
 
 // ---------------------------------------------------------------------------

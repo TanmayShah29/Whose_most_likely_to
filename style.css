@@ -44,10 +44,10 @@ b { font-weight:700; }
 
 /* logo */
 .logo { display:flex; align-items:center; gap:14px; margin:18px 0 10px; }
-.logo .hand { width:92px; flex:none; }
+.logo .hand { width:72px; height:72px; flex:none; border-radius:17px; }
 .logo h1 { font-size:40px; line-height:.95; margin:0; font-weight:800; color:var(--navy); }
 .logo h1 span { color:var(--rust); }
-.logo.sm .hand { width:60px; } .logo.sm h1 { font-size:28px; }
+.logo.sm .hand { width:52px; height:52px; } .logo.sm h1 { font-size:28px; }
 .enter .logo .hand { animation:point .9s var(--ease) both; }
 .tagline { font-size:19px; color:var(--soft); margin:6px 0 20px; max-width:22em; }
 
@@ -199,6 +199,9 @@ body:not([data-tone=cream]):not([data-tone=amber]) .av { border-color:var(--crea
 .verdict .line { font-size:19px; max-width:24em; margin:0 auto; }
 .qpair { display:grid; gap:10px; margin-top:22px; text-align:left; }
 .qpair > div { background:rgba(255,255,255,.1); border-radius:16px; padding:14px 16px; font-weight:600; }
+/* the imposter's question keeps a red tint so it reads as 'the odd one' at a glance */
+.qpair > div:first-child { background:#9b2226; color:var(--cream); }
+body[data-tone=wine] .qpair > div:first-child { background:rgba(0,18,25,.32); box-shadow:inset 0 0 0 1.5px rgba(238,155,0,.45); }
 .qpair .eyebrow { margin-bottom:4px; }
 
 /* receipts */

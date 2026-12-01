@@ -53,8 +53,8 @@ async function makeShareCard(v, photos, url) {
     x.fillStyle = g; x.fillRect(0, 0, W, H);
   }
   x.textAlign = 'center'; x.textBaseline = 'alphabetic';
-  const hand = await loadImg(svgUrl(HAND.replace('class="hand" ', 'width="248" height="200" ')));
-  if (hand) x.drawImage(hand, 90, 96, 248, 200);
+  const hand = await loadImg(svgUrl(HAND.replace('class="hand" ', 'width="200" height="200" ')));
+  if (hand) x.drawImage(hand, 120, 100, 200, 200);
   const F = '"Bricolage Grotesque", ui-rounded, -apple-system, sans-serif';
   x.textAlign = 'left';
   x.fillStyle = PAL.navy; x.font = `800 92px ${F}`; x.fillText("Who’s Most", 370, 190);
