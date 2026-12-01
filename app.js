@@ -12,7 +12,6 @@ const RECONNECT_GIVE_UP_MS = 120000;
 const SAVE_KEY = 'wmlt-host-game';
 const SAVE_MAX_AGE = 3 * 3600 * 1000;
 const REACTIONS = ['😂', '😱', '🤥', '🤔', '🔥', '👀'];
-const MAX_PHOTO_CHARS = 60000;
 const app = document.getElementById('app');
 const fxLayer = document.getElementById('fx');
 const toastEl = document.getElementById('toast');
@@ -21,7 +20,6 @@ const rid = (n, abc = 'abcdefghijklmnopqrstuvwxyz0123456789') =>
   [...crypto.getRandomValues(new Uint8Array(n))].map(x => abc[x % abc.length]).join('');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const validPhoto = p => typeof p === 'string' && p.startsWith('data:image/jpeg;base64,') && p.length <= MAX_PHOTO_CHARS;
 const now = () => Date.now();
 
 let myId = sessionStorage.getItem('pid') || (() => { const id = rid(10); sessionStorage.setItem('pid', id); return id; })();
@@ -147,6 +145,7 @@ function hostHandle(pid, msg) {
       if (cameBack) break;   // tell everyone they're back
       return;
     case 'join':
+      if ((G.kicked || []).includes(pid)) { net.send(pid, { t: 'kicked' }); return; }
       if (p) p.connected = true;
       else { addPlayer(pid, msg.name); p = player(pid); }
       if (validPhoto(msg.photo)) G.photos[pid] = msg.photo;
@@ -185,6 +184,7 @@ function hostHandle(pid, msg) {
     case 'kick':
       if (isHost && msg.target !== G.hostId && player(msg.target)) {
         net.send(msg.target, { t: 'kicked' });
+        (G.kicked = G.kicked || []).push(msg.target);
         removePlayer(msg.target);
       }
       break;
@@ -205,6 +205,9 @@ function hostHandle(pid, msg) {
       break;
     case 'next':
       if (isHost && G.phase === 'result') advance();
+      break;
+    case 'end':
+      if (isHost && G.phase === 'result') { G.titles = computeTitles(); G.phase = 'gameover'; }
       break;
     case 'skip':
       if (!isHost) return;
@@ -242,7 +245,7 @@ function applySettings(s) {
   if ([3, 5, 8, 10].includes(s.rounds)) st.rounds = s.rounds;
   if ([1, 2].includes(s.imposters)) st.imposters = s.imposters;
   if (['all', 'quick'].includes(s.explain)) st.explain = s.explain;
-  if (Array.isArray(s.packs)) st.packs = s.packs.filter(k => PACKS[k]).slice(0, 10);
+  if (Array.isArray(s.packs)) st.packs = [...new Set(s.packs.filter(isPackKey))].slice(0, 10);
 }
 
 function deckSize() {
@@ -529,7 +532,7 @@ function onHostMsg(msg) {
   if (!msg) return;
   link.lastHeard = now();
   if (link.reconnecting) { link.reconnecting = false; clearTimeout(link.retry); toast('Back in the game', 1500); }
-  if (msg.t === 'state') { clearTimeout(link.joinTimer); link.joined = true; receive(msg.s); }
+  if (msg.t === 'state') { clearTimeout(link.joinTimer); link.joined = true; errorMsg = ''; receive(msg.s); }
   else if (msg.t === 'photos' && msg.map && typeof msg.map === 'object') { photos = msg.map; if (view) render(); }
   else if (msg.t === 'react') showReaction(msg.from, msg.e);
   else if (msg.t === 'toast') toast(String(msg.text).slice(0, 80));
@@ -700,7 +703,8 @@ function phaseSounds(v) {
 function renderHome() {
   app.className = 'enter'; lastKey = '';
   const joining = !!roomToJoin;
-  const s = !joining && savedGame();
+  const saved = savedGame();
+  const s = saved && (!joining || saved.G.code === roomToJoin) ? saved : null;
   app.innerHTML = `
     ${title}
     <p class="sub">Everyone answers the same question about the group, except one secret imposter who got a different one. Can you spot them?</p>
@@ -938,7 +942,8 @@ function readyCard(v, isHost) {
     ${extras.length ? `<p class="tag center">👋 ${extras.map(p => esc(p.name)).join(', ')} ${extras.length > 1 ? 'join' : 'joins'} in the next round</p>` : ''}
     ${iAmReady ? `<button disabled>Waiting for others…</button>`
       : `<button class="go" data-a="ready">${!v.inRound ? 'Deal me in ✋' : v.last ? "I'm ready, show results 🏆" : "I'm ready ✋"}</button>`}
-    ${isHost ? `<button class="${waiting.length ? 'alt' : 'link'}" data-a="next">${v.last ? 'Show results now' : 'Start next round now'}</button>` : ''}
+    ${isHost ? `<button class="${waiting.length ? 'alt' : 'link'}" data-a="next">${v.last ? 'Show results now' : 'Start next round now'}</button>
+      ${v.last ? '' : `<button class="link" data-a="end">End game & show results</button>`}` : ''}
   </div>`;
 }
 
@@ -1067,6 +1072,7 @@ app.addEventListener('click', async e => {
     case 'skip': act({ t: 'skip' }); break;
     case 'ready': act({ t: 'ready' }); break;
     case 'next': act({ t: 'next' }); break;
+    case 'end': if (confirm('End the game now and show the final results?')) act({ t: 'end' }); break;
     case 'again': act({ t: 'again' }); break;
     case 'share': {
       const url = joinUrl(view.code);
