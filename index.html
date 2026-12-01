@@ -154,12 +154,6 @@
   .bar.hurry span { background:var(--rust); }
   .cd { font-size:28px; font-weight:900; text-align:center; font-variant-numeric:tabular-nums; color:var(--orange); }
   .cd.hurry { color:var(--red); animation:pulse .5s ease-in-out infinite; }
-  .opts { display:grid; gap:10px; margin-top:10px; }
-  .opt { background:var(--paper); color:var(--ink); text-align:left; margin:0; font-size:16px; }
-  .opt:disabled { background:var(--paper); color:var(--ink); opacity:.75; box-shadow:2px 2px 0 var(--ink); }
-  .lastchance h2 { margin:0; }
-  .lastchance .label { margin-top:0; }
-  .lastchance .row > .ring { flex:none; }
 
   /* verdict */
   .verdict .imp { display:flex; justify-content:center; gap:10px; }
@@ -181,7 +175,6 @@
   .vchip.right { background:var(--mint); }
   .vcount { font-weight:750; }
   .enter.ph-result .vchip { animation:popIn .35s var(--ease) both; animation-delay:3.5s; }
-  .enter.ph-result > .flash:not(.suspense) ~ .card .vchip { animation-delay:1.6s; }
   .readycard button { margin-bottom:0; }
 
   /* game over */
@@ -253,7 +246,6 @@
   li.new { animation:slideIn .45s var(--ease) both; }
   .grid button.pop { animation:wiggle .45s ease; }
   :not(.enter) > .spot.spotnew { animation:popIn .5s var(--ease) both; }
-  .enter .opt { animation:popIn .4s var(--ease) both; animation-delay:calc(3.2s + var(--i) * .1s); }
 
   /* full-screen flash card */
   .flash { display:none; }
@@ -274,19 +266,12 @@
   .enter.ph-explain > .spot { animation:popIn .5s var(--ease) both; animation-delay:calc(2.2s + var(--n, 4) * .35s); }
 
   /* verdict choreography: suspense → photo spins in → stamp slams */
-  .enter.ph-guess > *:not(.flash), .enter.ph-result > *:not(.flash):not(.reactbar) { animation-delay:2.3s; }
-  .enter.ph-guess .imp .av, .enter.ph-result .imp .av { animation:spinZoom .8s var(--ease) both; animation-delay:2.4s; }
-  .enter.ph-guess .stamp, .enter.ph-result .stamp { animation:stampIn .5s cubic-bezier(.3,1.5,.5,1) both; animation-delay:2.9s; }
+  .enter.ph-result > *:not(.flash):not(.reactbar) { animation-delay:2.3s; }
+  .enter.ph-result .imp .av { animation:spinZoom .8s var(--ease) both; animation-delay:2.4s; }
+  .enter.ph-result .stamp { animation:stampIn .5s cubic-bezier(.3,1.5,.5,1) both; animation-delay:2.9s; }
   .enter.ph-result .stamp.bad { animation:stampIn .5s cubic-bezier(.3,1.5,.5,1) 2.9s both, shake .5s ease 3.4s; }
-  .enter.ph-guess > .lastchance { animation-delay:3.1s; }
   .enter.ph-result .vrow::before { animation:bar .7s cubic-bezier(.2,.9,.3,1) both; animation-delay:calc(3.2s + var(--i) * .12s); }
   .enter.ph-result .gain { animation:popIn .4s var(--ease) both; animation-delay:3.6s; }
-  /* after a last-chance guess the suspense already happened: shorter beat */
-  .enter.ph-result > .flash:not(.suspense) ~ *:not(.reactbar) { animation-delay:1s; }
-  .enter.ph-result > .flash:not(.suspense) ~ .verdict .stamp { animation-delay:1.2s; }
-  .enter.ph-result > .flash:not(.suspense) ~ .verdict .imp .av { animation:none; }
-  .enter.ph-result > .flash:not(.suspense) ~ .card .vrow::before { animation-delay:calc(1.4s + var(--i) * .12s); }
-  .enter.ph-result > .flash:not(.suspense) ~ .card .gain { animation-delay:1.8s; }
 
   /* game over choreography */
   .enter.ph-gameover > *:not(.flash) { animation-delay:1.2s; }
@@ -339,9 +324,9 @@
 <main id="app"></main>
 <div id="fx"></div>
 <div id="toast"></div>
-<script src="prompts.js?v=4"></script>
-<script src="sound.js?v=4"></script>
-<script src="share.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="prompts.js?v=5"></script>
+<script src="sound.js?v=5"></script>
+<script src="share.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

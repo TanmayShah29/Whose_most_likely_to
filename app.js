@@ -89,7 +89,7 @@ const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['per
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
     players: [], photos: {}, round: 0, deck: [], deckSig: '', prompt: null, imposters: [], roundPlayers: [],
-    answers: {}, votes: {}, order: [], spot: 0, guess: null, result: null,
+    answers: {}, votes: {}, order: [], spot: 0, result: null,
     highlight: null, ready: {}, titles: null, shame: [], voteOrder: [], tallyEnds: 0 };
 }
 
@@ -126,7 +126,7 @@ function addPlayer(pid, name) {
   const base = name; let n = 2;
   while (G.players.some(p => p.name.toLowerCase() === name.toLowerCase())) name = base + ' ' + n++;
   G.players.push({ id: pid, name, score: 0, connected: true, lastSeen: now(),
-    stats: { imp: 0, lastImp: 0, escaped: 0, caught: 0, guessed: 0, correctVotes: 0, accused: 0, picked: 0, streak: 0, impStreak: 0 } });
+    stats: { imp: 0, lastImp: 0, escaped: 0, caught: 0, correctVotes: 0, accused: 0, picked: 0, streak: 0, impStreak: 0 } });
 }
 
 const player = id => G.players.find(p => p.id === id);
@@ -200,12 +200,6 @@ function hostHandle(pid, msg) {
     case 'vote':
       if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
       break;
-    case 'guess':
-      if (G.phase === 'guess' && pid === G.guess.who && G.guess.choice === null && msg.i >= 0 && msg.i < G.guess.options.length) {
-        G.guess.choice = msg.i | 0;
-        finishRound();
-      }
-      break;
     case 'ready':
       if (G.phase === 'result' && p) G.ready[pid] = true;
       break;
@@ -217,7 +211,6 @@ function hostHandle(pid, msg) {
       if (G.phase === 'answer') toExplain();
       else if (G.phase === 'explain') nextSpot();
       else if (G.phase === 'vote') resolveVote();
-      else if (G.phase === 'guess') finishRound();
       break;
     case 'again':
       if (isHost && G.phase === 'gameover') resetToLobby();
@@ -234,7 +227,7 @@ function removePlayer(pid) {
   G.order = G.order.filter(x => x !== pid);
   const wasImposter = G.imposters.includes(pid);
   G.roundPlayers = G.roundPlayers.filter(x => x !== pid);
-  const midRound = ['answer', 'explain', 'vote', 'tally', 'guess'].includes(G.phase);
+  const midRound = ['answer', 'explain', 'vote', 'tally'].includes(G.phase);
   if (midRound && (wasImposter || G.roundPlayers.length < MIN_PLAYERS)) {
     G.round--;
     if (connectedPlayers().length >= MIN_PLAYERS) startRound(); else G.phase = 'lobby';
@@ -292,7 +285,7 @@ function startRound() {
     .sort((a, b) => (stat(a).imp - stat(b).imp) || ((stat(a).lastImp || 0) - (stat(b).lastImp || 0)))
     .slice(0, count);
   for (const id of G.imposters) { stat(id).imp++; stat(id).lastImp = G.round; }
-  G.answers = {}; G.votes = {}; G.order = []; G.spot = 0; G.guess = null; G.result = null; G.highlight = null; G.ready = {};
+  G.answers = {}; G.votes = {}; G.order = []; G.spot = 0; G.result = null; G.highlight = null; G.ready = {};
   G.phase = 'answer';
 }
 
@@ -332,11 +325,7 @@ function resolveVote() {
     if (!G.imposters.includes(voter) && G.imposters.includes(target)) { gain(voter, 1); player(voter) && player(voter).stats.correctVotes++; }
   }
   for (const [id, n] of Object.entries(tally)) if (!G.imposters.includes(id) && player(id)) player(id).stats.accused += n;
-  G.result = { tally, outId, gains, caughtId: G.imposters.includes(outId) ? outId : null, guessed: null };
-  if (G.result.caughtId) {
-    const decoys = shuffle(allQuestions().map(q => q.replace(/\{name\}/gi, G.prompt.subject || 'them')).filter(q => q !== G.prompt.real && q !== G.prompt.imp)).slice(0, 3);
-    G.guess = { who: outId, options: shuffle([G.prompt.real, ...decoys]), choice: null };
-  }
+  G.result = { tally, outId, gains, caughtId: G.imposters.includes(outId) ? outId : null };
   // Votes flip in one at a time, then the verdict follows on its own.
   G.voteOrder = shuffle(Object.keys(G.votes));
   G.tallyEnds = now() + tallyMs(G.voteOrder.length);
@@ -350,7 +339,7 @@ function armTally() {
   if (G.phase !== 'tally') return;
   tallyTimer = setTimeout(() => {
     if (G.phase !== 'tally') return;
-    if (G.result.caughtId) G.phase = 'guess'; else finishRound();
+    finishRound();
     broadcast();
   }, Math.max(0, G.tallyEnds - now()));
 }
@@ -358,16 +347,12 @@ function armTally() {
 function finishRound() {
   const r = G.result;
   const gain = (id, n) => { if (player(id)) { player(id).score += n; r.gains[id] = (r.gains[id] || 0) + n; } };
-  if (G.guess) {
-    r.guessed = G.guess.choice !== null && G.guess.options[G.guess.choice] === G.prompt.real;
-    r.guessChoice = G.guess.choice === null ? null : G.guess.options[G.guess.choice];
-  }
   for (const id of G.imposters) {
     const p = player(id); if (!p) continue;
-    if (id === r.caughtId) { p.stats.caught++; if (r.guessed) { p.stats.guessed++; gain(id, 2); } }
+    if (id === r.caughtId) p.stats.caught++;
     else { p.stats.escaped++; gain(id, 3); }
   }
-  r.crewWin = !!r.caughtId && !r.guessed && G.imposters.length === 1;
+  r.crewWin = !!r.caughtId && G.imposters.length === 1;
   r.streaks = [];
   for (const id of G.roundPlayers) {
     const p = player(id); if (!p) continue;
@@ -395,7 +380,7 @@ function advance() {
 
 function computeTitles() {
   const defs = [
-    ['Master Liar', '😈', p => p.stats.escaped * 2 + p.stats.guessed, p => `escaped ${p.stats.escaped}× as the imposter`],
+    ['Master Liar', '😈', p => p.stats.escaped, p => `escaped ${p.stats.escaped}× as the imposter`],
     ['Detective', '🕵️', p => p.stats.correctVotes, p => `spotted the imposter ${p.stats.correctVotes}×`],
     ['Always Sus', '👀', p => p.stats.accused, p => `got ${plural(p.stats.accused, 'vote')} while innocent`],
     ["Everyone's Pick", '⭐', p => p.stats.picked, p => `picked ${p.stats.picked}× by the group`],
@@ -413,15 +398,17 @@ function resetToLobby() {
   for (const p of G.players) { p.score = 0; for (const k in p.stats) p.stats[k] = 0; }
   G.players = G.players.filter(p => p.connected);
   Object.assign(G, { phase: 'lobby', round: 0, prompt: null, imposters: [], roundPlayers: [], answers: {}, votes: {},
-    order: [], guess: null, result: null, highlight: null, ready: {}, titles: null, shame: [] });
+    order: [], result: null, highlight: null, ready: {}, titles: null, shame: [] });
 }
 
 function checkProgress() {
   const active = activeRoundPlayers();
   if (G.phase === 'answer' && active.length && active.every(id => id in G.answers)) toExplain();
   if (G.phase === 'result') {
-    const cp = connectedPlayers();
-    if (cp.length >= MIN_PLAYERS && cp.every(p => G.ready[p.id])) advance();
+    // Only connected players who played this round need to be ready. People who joined mid-round
+    // or dropped out can't hold the game up; the host can also start at any time.
+    const need = activeRoundPlayers();
+    if (connectedPlayers().length >= MIN_PLAYERS && need.length && need.every(id => G.ready[id])) advance();
   }
 }
 
@@ -447,17 +434,15 @@ function viewFor(pid) {
     v.answered = Object.keys(G.answers);
     v.myAnswer = G.answers[pid] || null;
   }
-  if (['explain', 'vote', 'tally', 'guess', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
+  if (['explain', 'vote', 'tally', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
   if (ph === 'tally') { v.votes = G.votes; v.voteOrder = G.voteOrder; v.outId = G.result.outId; }
   if (ph === 'explain') { v.order = G.order; v.spot = G.spot; }
   if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; }
-  if (ph === 'guess') {
-    v.guess = { who: G.guess.who, options: G.guess.options };
-    v.result = { tally: G.result.tally, outId: G.result.outId };
-  }
+
   if (ph === 'result') {
     v.result = G.result; v.imposters = G.imposters; v.imposterQuestion = G.prompt.imp; v.votes = G.votes;
     v.highlight = G.highlight; v.ready = Object.keys(G.ready); v.last = lastRound();
+    v.needReady = activeRoundPlayers();
   }
   if (ph === 'gameover') { v.titles = G.titles; v.shame = G.shame || []; }
   return v;
@@ -677,9 +662,9 @@ function renderGame() {
   let body;
   if (v.phase === 'lobby') body = lobby(v, isHost);
   else if (v.phase === 'gameover') body = gameOver(v, isHost);
-  else if (!v.inRound) body = spectator(v);
-  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, tally: tallyScreen, guess: guessScreen, result: resultScreen }[v.phase](v, isHost);
-  const reacts = ['explain', 'vote', 'tally', 'guess', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
+  else if (!v.inRound) body = spectator(v, isHost);
+  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, tally: tallyScreen, result: resultScreen }[v.phase](v, isHost);
+  const reacts = ['explain', 'vote', 'tally', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
     ? `<nav class="reactbar">${REACTIONS.map(e => `<button data-a="react" data-e="${e}">${e}</button>`).join('')}</nav>` : '';
   app.className = (fresh && !REDUCED ? 'enter ' : '') + 'ph-' + v.phase;
   app.innerHTML = header + body + reacts;
@@ -701,14 +686,13 @@ function phaseSounds(v) {
     v.voteOrder.forEach((_, i) => Sound.play('deal', 1.5 + i * 0.6));
     Sound.play('stamp', 1.5 + v.voteOrder.length * 0.6 + 0.3);
   }
-  if (v.phase === 'guess') { Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9); }
   if (v.phase === 'result') {
-    const r = v.result, fromGuess = !!r.caughtId;
+    const r = v.result;
+    if (!v.inRound) return;
     const iWon = v.imposters.includes(v.me) ? !r.crewWin : r.crewWin;
-    if (!fromGuess) { Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9); }
-    else Sound.play('stamp', 1.2);
-    Sound.play(iWon ? 'win' : 'lose', fromGuess ? 1.5 : 3.1);
-    setTimeout(() => { if (iWon) confetti(); else document.body.animate([{ background: '#ae2012' }, { background: 'var(--cream)' }], { duration: 700, easing: 'ease-out' }); }, fromGuess ? 1300 : 2950);
+    Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9);
+    Sound.play(iWon ? 'win' : 'lose', 3.1);
+    setTimeout(() => { if (iWon) confetti(); else document.body.animate([{ background: '#ae2012' }, { background: 'var(--cream)' }], { duration: 700, easing: 'ease-out' }); }, 2950);
   }
   if (v.phase === 'gameover') { Sound.play('fanfare', 1.2); setTimeout(confetti, 1300); }
 }
@@ -741,9 +725,9 @@ function renderHome() {
       <div class="steps">
         <div><b>1</b><span><strong>Pick.</strong> Everyone secretly picks who fits their question. One player's question is different.</span></div>
         <div><b>2</b><span><strong>Explain.</strong> The real question and all picks are revealed. Everyone defends their pick.</span></div>
-        <div><b>3</b><span><strong>Vote.</strong> Find the imposter. If they're caught, they get one last chance to guess the real question.</span></div>
+        <div><b>3</b><span><strong>Vote.</strong> Find the imposter. The votes flip in one by one, then the imposter is revealed.</span></div>
       </div>
-      <p class="tag">+1 for catching the imposter · +3 for escaping as the imposter · +2 for a correct last-chance guess</p>
+      <p class="tag">+1 for catching the imposter · +3 for escaping as the imposter</p>
     </div>`;
 }
 
@@ -908,40 +892,19 @@ function tallyScreen(v) {
     </div>`;
 }
 
-function guessScreen(v, isHost) {
-  const who = v.guess.who;
-  const mine = who === v.me;
-  return `
-    <div class="flash suspense"><div>The imposter was<span class="dots"><i></i><i></i><i></i></span></div></div>
-    <div class="card verdict"><div class="center imp">${av(who, 'xl')}</div>
-      <div class="big good stamp">Caught! 🎯</div>
-      <p class="center"><b>${esc(nameOf(who))}</b> was the imposter. ${mine ? 'But you have one last chance.' : `But ${esc(nameOf(who))} gets one last chance.`}</p></div>
-    <div class="card lastchance">
-      <div class="row"><div><div class="label">Last chance · +2 if right</div>
-        <h2>${mine ? 'What was the real question?' : `${esc(nameOf(who))} is guessing the real question…`}</h2></div>
-        </div>
-      <div class="opts">${v.guess.options.map((q, i) => `<button class="opt" style="--i:${i}" data-a="guess" data-i="${i}" ${mine ? '' : 'disabled'}>…${esc(q)}?</button>`).join('')}</div>
-      ${isHost && !mine ? `<button class="link" data-a="skip">Skip their guess</button>` : ''}
-    </div>`;
-}
-
 function resultScreen(v, isHost) {
   const r = v.result;
-  const fromGuess = !!r.caughtId;
   const imps = v.imposters;
   const impNames = imps.map(id => esc(nameOf(id))).join(' & ');
   let stamp, line;
-  if (fromGuess && r.guessed) { stamp = `<div class="big warm stamp">Guessed it! 🧠</div>`; line = `<b>${esc(nameOf(r.caughtId))}</b> got caught but worked out the real question. +2`; }
-  else if (fromGuess) { stamp = `<div class="big good stamp">Busted! 🎯</div>`; line = `<b>${esc(nameOf(r.caughtId))}</b> was caught${r.guessChoice ? ` and guessed "…${esc(r.guessChoice)}?"` : ' and ran out of time'}.`; }
+  if (r.caughtId) { stamp = `<div class="big good stamp">Caught! 🎯</div>`; line = `You voted out <b>${esc(nameOf(r.caughtId))}</b>, and they were the imposter.`; }
   else { stamp = `<div class="big bad stamp">Escaped! 😈</div>`; line = `<b>${impNames}</b> ${imps.length > 1 ? 'were the imposters' : 'was the imposter'}${r.outId ? `, and you voted out ${esc(nameOf(r.outId))}` : ', and the vote was a tie'}.`; }
-  if (fromGuess && imps.length > 1) line += ` <b>${esc(nameOf(imps.find(id => id !== r.caughtId)))}</b> was also an imposter and escaped.`;
+  if (r.caughtId && imps.length > 1) line += ` <b>${esc(nameOf(imps.find(id => id !== r.caughtId)))}</b> was also an imposter and escaped.`;
   const tally = v.roundPlayers.map(id => [id, r.tally[id] || 0]).sort((a, b) => b[1] - a[1]);
   const most = Math.max(1, ...tally.map(t => t[1]));
-  const cp = v.players.filter(p => p.connected);
-  const iAmReady = v.ready.includes(v.me);
   const h = v.highlight;
   return `
-    <div class="flash ${fromGuess ? '' : 'suspense'}"><div>${fromGuess ? 'Did they get it?' : 'The imposter was'}<span class="dots"><i></i><i></i><i></i></span></div></div>
+    <div class="flash suspense"><div>The imposter was<span class="dots"><i></i><i></i><i></i></span></div></div>
     <div class="card verdict"><div class="center imp">${imps.map(id => av(id, 'xl')).join('')}</div>
       ${stamp}<p class="center">${line}</p>
       <div class="qpair"><div><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div><div><small>Everyone else</small>${mlt(v.realQuestion)}</div></div></div>
@@ -957,12 +920,26 @@ function resultScreen(v, isHost) {
       ${(() => { const none = v.roundPlayers.filter(id => !(id in v.votes)); return none.length ? `<li class="novote"><span class="tag">Didn't vote: ${none.map(id => esc(nameOf(id))).join(', ')}</span></li>` : ''; })()}
     </ul></div>
     ${scoreboard(v, r.gains, isHost)}
-    <div class="card readycard">
-      <div class="faces big">${cp.map(p => `<span class="rf ${v.ready.includes(p.id) ? 'ok' : ''}">${av(p.id, 'sm')}</span>`).join('')}</div>
-      <p class="tag center">${v.ready.length}/${cp.length} ready${v.last ? ' for the final results' : ' for the next round'}</p>
-      ${iAmReady ? `<button disabled>Waiting for others…</button>` : `<button class="go" data-a="ready">${v.last ? "I'm ready, show results 🏆" : "I'm ready ✋"}</button>`}
-      ${isHost ? `<button class="link" data-a="next">${v.last ? 'Show results now' : 'Start next round now'}</button>` : ''}
-    </div>`;
+    ${readyCard(v, isHost)}`;
+}
+
+// Ready check between rounds. Only connected players from this round are waited on; anyone who
+// joined mid-round or dropped out is shown but never blocks, and the host can always start.
+function readyCard(v, isHost) {
+  const need = v.needReady;
+  const ready = need.filter(id => v.ready.includes(id));
+  const waiting = need.filter(id => !v.ready.includes(id));
+  const extras = v.players.filter(p => p.connected && !need.includes(p.id));
+  const iAmReady = v.ready.includes(v.me);
+  const label = v.last ? 'the final results' : 'the next round';
+  return `<div class="card readycard">
+    <div class="faces big">${need.map(id => `<span class="rf ${v.ready.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
+    <p class="tag center">${ready.length}/${need.length} ready for ${label}${waiting.length && waiting.length <= 3 ? ` · waiting for ${waiting.map(id => esc(nameOf(id))).join(', ')}` : ''}</p>
+    ${extras.length ? `<p class="tag center">👋 ${extras.map(p => esc(p.name)).join(', ')} ${extras.length > 1 ? 'join' : 'joins'} in the next round</p>` : ''}
+    ${iAmReady ? `<button disabled>Waiting for others…</button>`
+      : `<button class="go" data-a="ready">${!v.inRound ? 'Deal me in ✋' : v.last ? "I'm ready, show results 🏆" : "I'm ready ✋"}</button>`}
+    ${isHost ? `<button class="${waiting.length ? 'alt' : 'link'}" data-a="next">${v.last ? 'Show results now' : 'Start next round now'}</button>` : ''}
+  </div>`;
 }
 
 // Group matching streaks so 4 people on a 2-round streak is one line, not four.
@@ -984,8 +961,12 @@ function scoreboard(v, gains = {}, isHost = false) {
       <span class="score">${gains[p.id] ? `<span class="gain">+${gains[p.id]}</span>` : ''}<b>${p.score}</b>${isHost && p.id !== v.me && !p.connected ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove">✕</button>` : ''}</span></li>`).join('')}</ul></div>`;
 }
 
-function spectator(v) {
-  return `<div class="card center"><div class="spinner"></div><h2>Round ${v.round} in progress</h2><p class="mute">You'll be dealt in from the next round. React while you wait!</p></div>${scoreboard(v)}`;
+function spectator(v, isHost) {
+  const between = v.phase === 'result';
+  return `<div class="card center">${between ? '<div class="big">👋</div>' : '<div class="spinner"></div>'}
+      <h2>${between ? `You're in from round ${v.round + 1}` : `Round ${v.round} in progress`}</h2>
+      <p class="mute">${between ? 'Tap ready and you’ll be dealt into the next round.' : 'You’ll be dealt in from the next round. React while you wait!'}</p></div>
+    ${between ? readyCard(v, isHost) : ''}${scoreboard(v)}`;
 }
 
 function gameOver(v, isHost) {
@@ -1083,7 +1064,6 @@ app.addEventListener('click', async e => {
     case 'answer': justPicked = b.dataset.id; act({ t: 'answer', target: b.dataset.id }); break;
     case 'vote': justPicked = b.dataset.id; act({ t: 'vote', target: b.dataset.id }); break;
     case 'doneExplain': act({ t: 'doneExplain' }); break;
-    case 'guess': act({ t: 'guess', i: +b.dataset.i }); break;
     case 'skip': act({ t: 'skip' }); break;
     case 'ready': act({ t: 'ready' }); break;
     case 'next': act({ t: 'next' }); break;
