@@ -82,7 +82,7 @@ function clientNet(code, onMsg, onReady, onFail) {
 // ======================================================================
 // Host: game engine
 // ======================================================================
-const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['personal', 'classic'], custom: [] };
+const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['personal', 'spicy', 'classic'], custom: [] };
 
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
@@ -611,6 +611,11 @@ function av(id, cls = '') {
   const n = nameOf(id);
   return `<span class="av ${cls}" style="background:${colorFor(id)}">${esc((n[0] || '?').toUpperCase())}</span>`;
 }
+function verdictHtml(n, crew, id, q) {
+  return isFullQ(q)
+    ? `<b>${n} of ${crew}</b> picked <b>${esc(nameOf(id))}</b> for “${esc(asQuestion(q))}”`
+    : `<b>${n} of ${crew}</b> think <b>${esc(nameOf(id))}</b> is most likely to ${esc(q)}.`;
+}
 function badge(id) {
   const p = view && view.players.find(x => x.id === id);
   if (!p) return '';
@@ -619,7 +624,7 @@ function badge(id) {
 }
 function nameOf(id) { const p = view && view.players.find(x => x.id === id); return p ? p.name : '?'; }
 const joinUrl = code => location.origin + location.pathname + '?room=' + code + (LOCAL ? '&local=1' : '');
-const mlt = q => 'Who is most likely to ' + esc(q) + '?';
+const mlt = q => esc(asQuestion(q));
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 // ======================================================================
@@ -914,7 +919,7 @@ function resultScreen(v, isHost) {
       <div class="qpair"><div><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div><div><small>Everyone else</small>${mlt(v.realQuestion)}</div></div></div>
     ${streakCard(r.streaks)}
     ${h ? `<div class="card highlight"><div class="label">The group has spoken</div>
-      <div class="hl">${av(h.id, 'lg')}<div><b>${h.n} of ${h.crew}</b> of you think <b>${esc(nameOf(h.id))}</b> is most likely to ${esc(v.realQuestion)}.</div></div></div>` : ''}
+      <div class="hl">${av(h.id, 'lg')}<div>${verdictHtml(h.n, h.crew, h.id, v.realQuestion)}</div></div></div>` : ''}
     <div class="card"><h2>Who voted for who</h2><ul class="list">
       ${tally.map(([id, n], i) => {
         const voters = Object.keys(v.votes).filter(voter => v.votes[voter] === id);
@@ -982,7 +987,7 @@ function gameOver(v, isHost) {
     <div class="podium">${pod.map(([p, n, c]) => `<div class="pcol ${c}"><div class="pav">${n === 1 ? '<span class="crown">👑</span>' : ''}${av(p.id, n === 1 ? 'xl' : 'lg')}</div>
       <div class="pname">${esc(p.name)}</div><div class="pblock"><b>${n}</b><span>${p.score} pts</span></div></div>`).join('')}</div>
     ${v.titles.length ? `<div class="card titles"><h2>Awards</h2>${v.titles.map((t, i) => `<div class="award" style="--i:${i}"><span class="ae">${t.emoji}</span><div><b>${esc(t.title)}</b><span class="tag">${esc(t.detail)}</span></div><span class="who">${av(t.id, 'sm')}${esc(nameOf(t.id))}</span></div>`).join('')}</div>` : ''}
-    ${v.shame.length ? `<div class="card shame"><h2>Hall of Shame 🏛️</h2>${v.shame.map((x, i) => `<div class="shamerow" style="--i:${i}">${av(x.id, 'sm')}<div><b>${x.n} of ${x.crew}</b> think <b>${esc(nameOf(x.id))}</b> is most likely to ${esc(x.q)}.</div></div>`).join('')}</div>` : ''}
+    ${v.shame.length ? `<div class="card shame"><h2>Hall of Shame 🏛️</h2>${v.shame.map((x, i) => `<div class="shamerow" style="--i:${i}">${av(x.id, 'sm')}<div>${verdictHtml(x.n, x.crew, x.id, x.q)}</div></div>`).join('')}</div>` : ''}
     ${scoreboard(v)}
     <button class="go" data-a="shareCard">Share results 📸</button>
     ${isHost ? `<button class="alt" data-a="again">Play again with this group</button>` : `<p class="tag center">The host can start a new game.</p>`}`;

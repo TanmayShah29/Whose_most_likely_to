@@ -108,7 +108,7 @@ async function makeShareCard(v, photos, url) {
       const p = v.players.find(q => q.id === s.id), name = p ? p.name : '?';
       await drawAvatar(x, s.id, name, photos[s.id], 140, y + rowH / 2, 34);
       x.textAlign = 'left'; x.fillStyle = PAL.ink; x.font = '700 31px ui-rounded, -apple-system, sans-serif';
-      wrap(x, `${s.n} of ${s.crew} think ${name} is most likely to ${s.q}.`, 196, y + 42, W - 140 - 156, 38, 2);
+      wrap(x, isFullQ(s.q) ? `${s.n} of ${s.crew} picked ${name} for “${asQuestion(s.q)}”` : `${s.n} of ${s.crew} think ${name} is most likely to ${s.q}.`, 196, y + 42, W - 140 - 156, 38, 2);
       y += rowH;
     }
   }
