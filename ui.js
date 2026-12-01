@@ -25,13 +25,41 @@ const ICONS = {
 const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 // ---------------------------------------------------------------------------
-// Logo: a hand pointing at someone (the whole game in one gesture)
+// Logo: three of the game's own characters. Two give side-eye to the one in the middle,
+// who is looking away and sweating. One of you is hiding something.
 // ---------------------------------------------------------------------------
-const HAND_PATH = 'M20 47c0-8 5-13 13-13h12l4.5-8.2c1.8-3.3 6.4-3.7 8.6-.7 1.4 1.9 1.4 4.5.1 6.4L56.5 34H83c5 0 9 3.6 9 8.2S88 50 83 50H62.5c3.4 0 6 2.6 6 5.9s-2.6 5.9-6 5.9h-1.6c3 .3 5.3 2.8 5.3 5.8s-2.6 5.9-6 5.9h-2.3c2.5.5 4.4 2.7 4.4 5.3 0 3-2.4 5.4-5.4 5.4H33c-7.2 0-13-5.8-13-13z';
-// The mark: one cream silhouette on a rust tile. Same drawing as the app icon (icon.png).
-const HAND = `<svg class="hand" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="24" fill="#bb3e03"/>
-  <path transform="translate(50 50) scale(.84) translate(-56 -51.5)" fill="#e9d8a6" d="${HAND_PATH}"/></svg>`;
-const logo = (size = '') => `<div class="logo ${size}">${HAND}<h1>Who’s Most<br><span>Likely To</span></h1></div>`;
+function person({ id, cx, cy, r, bg, skin, hair, shirt, hairShape, eyes, mouth, extra = '' }) {
+  const s = r / 50, ink = '#001219';
+  return `<g transform="translate(${cx - 50 * s} ${cy - 50 * s}) scale(${s})">
+    <clipPath id="lg${id}"><circle cx="50" cy="50" r="48"/></clipPath>
+    <g clip-path="url(#lg${id})"><rect width="100" height="100" fill="${bg}"/>
+      <path d="M22 104c2-18 14-27 28-27s26 9 28 27z" fill="${shirt}"/>
+      <circle cx="50" cy="52" r="25" fill="${skin}"/>${hairShape.replace(/HAIR/g, hair)}${eyes}${mouth}${extra}</g>
+    <circle cx="50" cy="50" r="48" fill="none" stroke="${ink}" stroke-width="5"/></g>`;
+}
+const LOGO_ART = (() => {
+  const ink = '#001219';
+  const eye = (x, y, dx = 0, dy = 0) => `<circle cx="${x}" cy="${y}" r="5.2" fill="#fff"/><circle cx="${x + dx}" cy="${y + dy}" r="2.8" fill="${ink}"/>`;
+  const brow = (x1, y1, x2, y2) => `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${ink}" stroke-width="3.2" stroke-linecap="round"/>`;
+  const left = person({ id: 'l', cx: 46, cy: 66, r: 38, bg: '#0a9396', skin: '#c98f65', hair: ink, shirt: '#005f73',
+    hairShape: '<path d="M24 46c0-17 11-26 26-26s26 9 26 26c-7-8-15-11-26-11s-19 3-26 11z" fill="HAIR"/>',
+    eyes: eye(41, 53, 2.3, .4) + eye(59, 53, 2.3, .4) + brow(35, 44, 46, 47) + brow(54, 46, 65, 44),
+    mouth: `<path d="M44 66h12" stroke="${ink}" stroke-width="3.2" stroke-linecap="round"/>` });
+  const right = person({ id: 'r', cx: 174, cy: 66, r: 38, bg: '#ee9b00', skin: '#6b4430', hair: '#3b2518', shirt: '#ae2012',
+    hairShape: '<g fill="HAIR"><circle cx="31" cy="36" r="10"/><circle cx="42" cy="27" r="11"/><circle cx="56" cy="26" r="11"/><circle cx="68" cy="34" r="10"/></g>',
+    eyes: eye(41, 54, -2.3, .4) + eye(59, 54, -2.3, .4) + brow(35, 46, 46, 44) + brow(54, 47, 65, 45),
+    mouth: `<path d="M45 67q5-3 10 0" stroke="${ink}" stroke-width="3.2" fill="none" stroke-linecap="round"/>` });
+  const mid = person({ id: 'm', cx: 110, cy: 58, r: 48, bg: '#bb3e03', skin: '#f6d1b1', hair: '#7a4a24', shirt: '#94d2bd',
+    hairShape: '<circle cx="50" cy="19" r="10" fill="HAIR"/><path d="M25 48c0-17 10-27 25-27s25 10 25 27c-6-7-14-10-25-10s-19 3-25 10z" fill="HAIR"/>',
+    eyes: eye(41, 53, 2.4, -2.2) + eye(59, 53, 2.4, -2.2) + brow(35, 43, 46, 41) + brow(54, 41, 65, 43),
+    mouth: `<path d="M41 67q3-3 6 0t6 0t6 0" stroke="${ink}" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`,
+    extra: `<path d="M77 40q5 8 0 12a5 5 0 0 1-5-6q1-3 5-6z" fill="#94d2bd" stroke="${ink}" stroke-width="2"/>` });
+  return left + right + mid;
+})();
+// wide version next to the name; square crop (the guilty one, with the other two peeking in) for app icons
+const LOGO_SVG = `<svg class="mark" viewBox="0 0 220 110" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${LOGO_ART}</svg>`;
+const LOGO_ICON_SVG = (bg = '#e9d8a6') => `<svg viewBox="47 -6 126 126" xmlns="http://www.w3.org/2000/svg"><rect x="47" y="-6" width="126" height="126" fill="${bg}"/>${LOGO_ART}</svg>`;
+const logo = (size = '') => `<div class="logo ${size}">${LOGO_SVG}<h1>Who’s Most<br><span>Likely To</span></h1></div>`;
 
 // ---------------------------------------------------------------------------
 // Avatars: a player's photo, or an illustrated character picked from their id

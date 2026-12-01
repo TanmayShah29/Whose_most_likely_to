@@ -44,11 +44,11 @@ b { font-weight:700; }
 
 /* logo */
 .logo { display:flex; align-items:center; gap:14px; margin:18px 0 10px; }
-.logo .hand { width:72px; height:72px; flex:none; border-radius:17px; }
-.logo h1 { font-size:40px; line-height:.95; margin:0; font-weight:800; color:var(--navy); }
+.logo .mark { width:100px; flex:none; }
+.logo h1 { font-size:36px; line-height:.95; margin:0; font-weight:800; color:var(--navy); white-space:nowrap; }
 .logo h1 span { color:var(--rust); }
-.logo.sm .hand { width:52px; height:52px; } .logo.sm h1 { font-size:28px; }
-.enter .logo .hand { animation:point .9s var(--ease) both; }
+.logo.sm .mark { width:84px; } .logo.sm h1 { font-size:28px; }
+.enter .logo .mark { animation:popIn .5s var(--ease) both; }
 .tagline { font-size:19px; color:var(--soft); margin:6px 0 20px; max-width:22em; }
 
 /* surfaces: plain panels, no boxed-card stack */
@@ -270,7 +270,6 @@ em.liar { font-style:normal; font-size:12px; font-weight:800; text-transform:upp
 .dots i:nth-child(2) { animation-delay:.2s; } .dots i:nth-child(3) { animation-delay:.4s; }
 .shake { animation:shakeX .4s ease; }
 
-@keyframes point { 0% { transform:translateX(-14px) rotate(-8deg); opacity:0; } 60% { transform:translateX(4px); opacity:1; } 100% { transform:none; } }
 /* opacity only: a transform on <main> would drag the fixed reaction bar and title cards with it */
 @keyframes fade { from { opacity:0; } }
 @keyframes popIn { 0% { opacity:0; transform:scale(.6); } 70% { transform:scale(1.04); } 100% { opacity:1; transform:none; } }
