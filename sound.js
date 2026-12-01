@@ -5,9 +5,29 @@ const Sound = (() => {
   let ctx = null;
   let muted = localStorage.getItem('muted') === '1';
 
+  // Recorded sounds in /sfx/<name>.mp3 are used when present; anything missing falls back to the synth below.
+  const FILES = ['flip', 'stamp', 'pop', 'tap', 'whoosh', 'drumroll', 'win', 'lose', 'tick', 'fanfare', 'react'];
+  const buffers = {};
+  let loading = false;
+  function loadFiles() {
+    if (loading || !ctx) return; loading = true;
+    for (const name of FILES) {
+      fetch(`sfx/${name}.mp3`).then(r => r.ok ? r.arrayBuffer() : Promise.reject())
+        .then(b => new Promise((res, rej) => ctx.decodeAudioData(b, res, rej)))
+        .then(buf => { buffers[name] = buf; }).catch(() => { /* no file: use the synth */ });
+    }
+  }
+  function playBuffer(buf, at = 0, vol = 0.9) {
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = buf; g.gain.value = vol;
+    src.connect(g).connect(ctx.destination);
+    src.start(ctx.currentTime + at);
+  }
+
   function unlock() {
     if (!ctx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) ctx = new AC(); }
     if (ctx && ctx.state === 'suspended') ctx.resume();
+    loadFiles();
   }
 
   function tone(freq, dur, { type = 'sine', vol = 0.2, at = 0, to = null } = {}) {
@@ -43,6 +63,7 @@ const Sound = (() => {
     tap: () => tone(560, 0.06, { type: 'triangle', vol: 0.12 }),
     pop: () => { tone(520, 0.07, { type: 'triangle', vol: 0.18 }); tone(880, 0.1, { type: 'triangle', vol: 0.14, at: 0.05 }); },
     whoosh: (at = 0) => noise(0.45, { vol: 0.25, freq: 300, to: 3000, at }),
+    flip: (at = 0) => { noise(0.1, { vol: 0.22, freq: 2600, at }); noise(0.06, { vol: 0.12, freq: 1200, at: at + 0.05 }); },
     deal: (at = 0) => { noise(0.12, { vol: 0.2, freq: 2400, at }); tone(740, 0.12, { type: 'triangle', vol: 0.12, at: at + 0.03 }); },
     tick: () => tone(1250, 0.035, { type: 'square', vol: 0.05 }),
     drumroll: (secs = 2.3, at = 0) => {
@@ -58,7 +79,14 @@ const Sound = (() => {
 
   return {
     unlock,
-    play(name, ...args) { if (muted || !ctx || REDUCED_SOUND()) return; try { fx[name](...args); } catch { /* audio not available */ } },
+    play(name, ...args) {
+      if (muted || !ctx || REDUCED_SOUND()) return;
+      try {
+        // drumroll's first argument is its length; for every other sound it's the delay
+        if (buffers[name]) playBuffer(buffers[name], name === 'drumroll' ? (args[1] || 0) : (args[0] || 0));
+        else fx[name](...args);
+      } catch { /* audio not available */ }
+    },
     toggle() { muted = !muted; localStorage.setItem('muted', muted ? '1' : '0'); if (!muted) { unlock(); fx.pop(); } return muted; },
     get muted() { return muted; },
   };

@@ -17,7 +17,10 @@ python3 -m http.server 8643
 Open http://localhost:8643. Add `?local=1` to play across tabs of one browser without the internet (development only).
 
 ## Files
-- `app.js`: networking, game engine (host), and all screens
+- `app.js`: networking, game engine (host), input
+- `ui.js`: every screen, icons, illustrated avatars, logo
+- `style.css`: the look (tones per screen, type, motion)
 - `prompts.js`: question packs
-- `sound.js`: generated sound effects
+- `sound.js`: sound effects (plays `sfx/*.mp3` if present, otherwise generated)
+- `validate.js`: checks on data from other phones; `tests/` runs with `node`
 - `share.js`: end-of-game share card and confetti

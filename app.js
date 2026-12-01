@@ -172,7 +172,7 @@ function hostHandle(pid, msg) {
       const mine = G.settings.custom.filter(c => c[2] === pid).length;
       if (a && b && a.toLowerCase() !== b.toLowerCase() && G.settings.custom.length < 60 && (isHost || mine < 3)) {
         G.settings.custom.push([a, b, pid]);
-        if (!isHost) toastAll(`${p.name} added an inside joke ✏️`);
+        if (!isHost) toastAll(`${p.name} added an inside joke`);
       }
       break;
     }
@@ -201,10 +201,13 @@ function hostHandle(pid, msg) {
       if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
       break;
     case 'ready':
-      if (G.phase === 'result' && p) G.ready[pid] = true;
+      if (G.phase === 'result' && (G.resultStep || 0) >= 2 && p) G.ready[pid] = true;
       break;
     case 'next':
       if (isHost && G.phase === 'result') advance();
+      break;
+    case 'resultNext':
+      if (isHost && G.phase === 'result' && (G.resultStep || 0) < 2) G.resultStep = (G.resultStep || 0) + 1;
       break;
     case 'end':
       if (isHost && G.phase === 'result') { G.titles = computeTitles(); G.phase = 'gameover'; }
@@ -371,6 +374,7 @@ function finishRound() {
   G.highlight = best && best[1] >= 2 ? { id: best[0], n: best[1], crew: Object.values(counts).reduce((a, b) => a + b, 0) } : null;
   if (G.highlight) (G.shame = G.shame || []).push({ ...G.highlight, q: G.prompt.real, round: G.round });
   G.ready = {};
+  G.resultStep = 0;
   G.phase = 'result';
 }
 
@@ -411,7 +415,7 @@ function checkProgress() {
     // Only connected players who played this round need to be ready. People who joined mid-round
     // or dropped out can't hold the game up; the host can also start at any time.
     const need = activeRoundPlayers();
-    if (connectedPlayers().length >= MIN_PLAYERS && need.length && need.every(id => G.ready[id])) advance();
+    if ((G.resultStep || 0) >= 2 && connectedPlayers().length >= MIN_PLAYERS && need.length && need.every(id => G.ready[id])) advance();
   }
 }
 
@@ -446,6 +450,7 @@ function viewFor(pid) {
     v.result = G.result; v.imposters = G.imposters; v.imposterQuestion = G.prompt.imp; v.votes = G.votes;
     v.highlight = G.highlight; v.ready = Object.keys(G.ready); v.last = lastRound();
     v.needReady = activeRoundPlayers();
+    v.step = G.resultStep || 0;
   }
   if (ph === 'gameover') { v.titles = G.titles; v.shame = G.shame || []; }
   return v;
@@ -583,417 +588,6 @@ addEventListener('beforeunload', e => { if (role === 'host' && G && G.players.le
 addEventListener('pagehide', () => { if (role === 'client' && net && G === null && view && view.phase === 'lobby') net.send({ t: 'leave' }); });
 
 // ======================================================================
-// UI helpers: toast, reactions, avatars
-// ======================================================================
-let toastTimer = null;
-function toast(text, ms = 2200) {
-  clearTimeout(toastTimer);
-  if (!text) { toastEl.className = ''; return; }
-  toastEl.textContent = text; toastEl.className = 'show';
-  if (ms) toastTimer = setTimeout(() => { toastEl.className = ''; }, ms);
-}
-
-function showReaction(from, e) {
-  if (!REACTIONS.includes(e)) return;
-  Sound.play('react');
-  const el = document.createElement('div');
-  el.className = 'float';
-  el.style.left = (8 + Math.random() * 78) + '%';
-  el.style.setProperty('--drift', (Math.random() * 60 - 30) + 'px');
-  el.innerHTML = `<span class="e">${e}</span>${view && view.players.some(p => p.id === from) ? av(from, 'xs') : ''}`;
-  fxLayer.appendChild(el);
-  setTimeout(() => el.remove(), 2600);
-}
-
-function av(id, cls = '') {
-  const src = photos[id];
-  if (validPhoto(src)) return `<img class="av ${cls}" src="${src}" alt="">`;
-  const n = nameOf(id);
-  return `<span class="av ${cls}" style="background:${colorFor(id)}">${esc((n[0] || '?').toUpperCase())}</span>`;
-}
-function verdictHtml(n, crew, id, q) {
-  return isFullQ(q)
-    ? `<b>${n} of ${crew}</b> picked <b>${esc(nameOf(id))}</b> for “${esc(asQuestion(q))}”`
-    : `<b>${n} of ${crew}</b> think <b>${esc(nameOf(id))}</b> is most likely to ${esc(q)}.`;
-}
-function badge(id) {
-  const p = view && view.players.find(x => x.id === id);
-  if (!p) return '';
-  return (p.streak >= 2 ? `<span class="streak" title="Caught the imposter ${p.streak} rounds in a row">🔥${p.streak}</span>` : '')
-    + (p.impStreak >= 2 ? `<span class="streak liar" title="Escaped ${p.impStreak} rounds in a row">🍀${p.impStreak}</span>` : '');
-}
-function nameOf(id) { const p = view && view.players.find(x => x.id === id); return p ? p.name : '?'; }
-const joinUrl = code => location.origin + location.pathname + '?room=' + code + (LOCAL ? '&local=1' : '');
-const mlt = q => esc(asQuestion(q));
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-
-// ======================================================================
-// Rendering. Animations play when the screen changes, not on every update.
-// ======================================================================
-let lastKey = '', lastSpotKey = '', seenPlayers = new Set(), justPicked = null, firstLobby = true;
-const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const title = `<h1 class="logo">Who's Most<span>Likely To</span></h1>`;
-
-function render() {
-  const keep = captureInputs();
-  if (errorMsg) renderError();
-  else if (!role) renderHome();
-  else if (!view) { app.className = 'enter'; app.innerHTML = `${title}<div class="card center"><div class="spinner"></div>${esc(status)}</div>`; }
-  else renderGame();
-  restoreInputs(keep);
-  document.body.classList.toggle('reacting', !!document.querySelector('.reactbar'));
-}
-
-// Keep typed text and focus when a state update re-renders the screen.
-function captureInputs() {
-  const a = document.activeElement;
-  const vals = {};
-  app.querySelectorAll('input[id]:not([type=file])').forEach(i => { vals[i.id] = i.value; });
-  return { vals, focus: a && a.id && app.contains(a) ? a.id : null, sel: a && a.selectionStart };
-}
-function restoreInputs(k) {
-  for (const [id, val] of Object.entries(k.vals)) { const i = document.getElementById(id); if (i && i.dataset.keep !== 'no') i.value = val; }
-  if (k.focus) { const f = document.getElementById(k.focus); if (f) { f.focus(); try { f.setSelectionRange(k.sel, k.sel); } catch { /* not a text input */ } } }
-}
-
-function renderGame() {
-  const v = view;
-  const isHost = v.hostId === v.me;
-  const key = v.phase + ':' + v.round + ':' + v.inRound;
-  const fresh = key !== lastKey;
-  lastKey = key;
-  const roundLabel = v.round && v.phase !== 'lobby' && v.phase !== 'gameover' ? ` · ${v.round}/${v.rounds}` : '';
-  const header = `<header class="top">
-      <span class="pill">Room ${esc(v.code)}${roundLabel}</span>
-      <button class="icon" data-a="mute" aria-label="Sound">${Sound.muted ? '🔇' : '🔊'}</button>
-      <span class="who me">${esc(nameOf(v.me))}${av(v.me)}</span></header>`;
-  let body;
-  if (v.phase === 'lobby') body = lobby(v, isHost);
-  else if (v.phase === 'gameover') body = gameOver(v, isHost);
-  else if (!v.inRound) body = spectator(v, isHost);
-  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, tally: tallyScreen, result: resultScreen }[v.phase](v, isHost);
-  const reacts = ['explain', 'vote', 'tally', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
-    ? `<nav class="reactbar">${REACTIONS.map(e => `<button data-a="react" data-e="${e}">${e}</button>`).join('')}</nav>` : '';
-  app.className = (fresh && !REDUCED ? 'enter ' : '') + 'ph-' + v.phase;
-  app.innerHTML = header + body + reacts;
-  if (fresh) phaseSounds(v);
-  for (const p of v.players) seenPlayers.add(p.id);
-  justPicked = null;
-  const qr = document.getElementById('qr');
-  if (qr && window.qrcode) { const q = qrcode(0, 'M'); q.addData(joinUrl(v.code)); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
-}
-
-function phaseSounds(v) {
-  if (REDUCED) return;
-  const inR = v.inRound;
-  if (v.phase === 'answer' && inR) { Sound.play('whoosh'); Sound.play('deal', 1.05); }
-  if (v.phase === 'explain') { Sound.play('whoosh'); Sound.play('deal', 1.05); v.roundPlayers.forEach((_, i) => Sound.play('tap', 1.9 + i * 0.35)); }
-  if (v.phase === 'vote') Sound.play('pop');
-  if (v.phase === 'tally') {
-    Sound.play('whoosh');
-    v.voteOrder.forEach((_, i) => Sound.play('deal', 1.5 + i * 0.6));
-    Sound.play('stamp', 1.5 + v.voteOrder.length * 0.6 + 0.3);
-  }
-  if (v.phase === 'result') {
-    const r = v.result;
-    if (!v.inRound) return;
-    const iWon = v.imposters.includes(v.me) ? !r.crewWin : r.crewWin;
-    Sound.play('drumroll', 2.3); Sound.play('stamp', 2.9);
-    Sound.play(iWon ? 'win' : 'lose', 3.1);
-    setTimeout(() => { if (iWon) confetti(); else document.body.animate([{ background: '#ae2012' }, { background: 'var(--cream)' }], { duration: 700, easing: 'ease-out' }); }, 2950);
-  }
-  if (v.phase === 'gameover') { Sound.play('fanfare', 1.2); setTimeout(confetti, 1300); }
-}
-
-function renderHome() {
-  app.className = 'enter'; lastKey = '';
-  const joining = !!roomToJoin;
-  const saved = savedGame();
-  const s = saved && (!joining || saved.G.code === roomToJoin) ? saved : null;
-  app.innerHTML = `
-    ${title}
-    <p class="sub">Everyone answers the same question about the group, except one secret imposter who got a different one. Can you spot them?</p>
-    ${s ? `<div class="card resume"><div class="row"><div><div class="label">Game in progress</div>
-        <b>Room ${esc(s.G.code)}</b> · ${plural(s.G.players.length, 'player')}${s.G.round ? ` · round ${s.G.round}/${s.G.settings.rounds}` : ''}</div></div>
-        <div class="row"><button data-a="resume">Resume hosting</button><button class="alt" data-a="discard" style="flex:.6">Discard</button></div></div>` : ''}
-    <div class="card">
-      <div class="center"><label class="pickphoto">${myPhoto ? `<img class="av xl" src="${myPhoto}" alt="">` : `<span class="av xl empty">📷</span>`}
-        <input id="photo" type="file" accept="image/*" hidden></label>
-        <div class="tag">${myPhoto ? 'Tap to change your photo' : 'Add a photo so friends know it’s you'}</div></div>
-      <label class="label" for="name">Your name</label>
-      <input id="name" maxlength="16" placeholder="e.g. Tanmay" value="${esc(myName)}" autocomplete="off" data-keep="no">
-      ${joining
-        ? `<button data-a="join">Join room ${esc(roomToJoin)}</button>
-           <button class="link" data-a="home">Host your own game instead</button>`
-        : `<button data-a="host">Host a game</button>
-           <div class="or"><span>or join a friend</span></div>
-           <div class="row"><input id="code" maxlength="4" placeholder="CODE" class="codein" autocomplete="off" autocapitalize="characters" data-keep="no">
-           <button class="alt" data-a="join" style="flex:.7">Join</button></div>`}
-    </div>
-    <div class="card howto"><h2>How it works</h2>
-      <div class="steps">
-        <div><b>1</b><span><strong>Pick.</strong> Everyone secretly picks who fits their question. One player's question is different.</span></div>
-        <div><b>2</b><span><strong>Explain.</strong> The real question and all picks are revealed. Everyone defends their pick.</span></div>
-        <div><b>3</b><span><strong>Vote.</strong> Find the imposter. The votes flip in one by one, then the imposter is revealed.</span></div>
-      </div>
-      <p class="tag">+1 for catching the imposter · +3 for escaping as the imposter</p>
-    </div>`;
-}
-
-function renderError() {
-  app.className = 'enter'; lastKey = '';
-  app.innerHTML = `${title}
-    <div class="card"><p class="err">${esc(errorMsg)}</p>
-    ${role === 'client' && link.code ? `<button data-a="rejoin">Try again</button>` : ''}
-    <button class="alt" data-a="home">Back to start</button></div>`;
-}
-
-// ---------- lobby ----------
-function lobby(v, isHost) {
-  const n = v.players.filter(p => p.connected).length;
-  const st = v.settings;
-  const need = MIN_PLAYERS - n;
-  return `
-    <div class="card center invite">
-      <div class="label">Scan to join</div>
-      <div class="qr" id="qr"></div>
-      <div class="code">${esc(v.code)}</div>
-      <button class="alt" data-a="share">Share invite link</button>
-    </div>
-    <div class="card"><h2>Players <span class="count">${n}</span></h2><ul class="list">
-      ${v.players.map(p => `<li class="${p.connected ? '' : 'off'}${seenPlayers.has(p.id) ? '' : ' new'}"><span class="who">${av(p.id)}${esc(p.name)}${p.id === v.hostId ? ' <span class="crown">👑</span>' : ''}${p.id === v.me ? ' <span class="tag">(you)</span>' : ''}</span>
-        ${isHost && p.id !== v.me ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button>` : `<span class="tag">${p.connected ? '' : 'offline'}</span>`}</li>`).join('')}
-    </ul>${need > 0 ? `<p class="tag center waitmore">Waiting for ${plural(need, 'more player')}…</p>` : ''}</div>
-    ${jokesCard(v, isHost)}
-    ${isHost ? settingsCard(v) : `<div class="card"><h2>Game settings</h2><p class="mute">${st.rounds} rounds · ${st.explain === 'quick' ? 'quick explain' : 'everyone explains'} · ${st.packs.filter(k => PACKS[k]).map(k => PACKS[k].emoji + ' ' + PACKS[k].name).join(', ')}</p></div>`}
-    ${isHost
-      ? `<button class="go" data-a="start" ${n < MIN_PLAYERS || !v.deckSize ? 'disabled' : ''}>${n < MIN_PLAYERS ? `Need ${plural(need, 'more player')}` : !v.deckSize ? 'Pick a question pack' : 'Start game'}</button>
-         <p class="tag center">You're hosting. Keep this screen open during the game.</p>`
-      : `<div class="card center waiting"><div class="dots"><i></i><i></i><i></i></div>Waiting for the host to start</div>`}`;
-}
-
-function seg(name, value, options, fmt = x => x) {
-  return `<div class="seg">${options.map(o => `<button class="${o === value ? 'on' : ''}" data-a="set" data-k="${name}" data-v="${o}">${fmt(o)}</button>`).join('')}</div>`;
-}
-
-function settingsCard(v) {
-  const st = v.settings;
-  const n = v.players.filter(p => p.connected).length;
-  return `<div class="card settings"><h2>Game settings</h2>
-    <div class="label">Rounds</div>${seg('rounds', st.rounds, [3, 5, 8, 10])}
-    <div class="label">Imposters</div>${seg('imposters', st.imposters, [1, 2])}
-    ${st.imposters === 2 ? `<p class="tag">${n >= 7 ? 'Two imposters with 7+ players.' : `Two imposters starts at 7 players (${n} now). Until then there's one.`}</p>` : ''}
-    <div class="label">Question packs</div>
-    <div class="chips">${Object.entries(PACKS).map(([k, p]) => `<button class="chip ${st.packs.includes(k) ? 'on' : ''}" data-a="pack" data-k="${k}">${p.emoji} ${p.name}</button>`).join('')}</div>
-    <div class="label">Explain turns</div>${seg('explain', st.explain || 'all', ['all', 'quick'], x => x === 'all' ? 'Everyone' : 'Quick · 3 most sus')}
-    ${st.explain === 'quick' ? `<p class="tag">Only the 3 players with the most unusual picks explain. Good for big groups.</p>` : ''}
-  </div>`;
-}
-
-// Everyone can add up to 3 inside-joke questions. Players only see their own (no spoilers); the host sees all.
-function jokesCard(v, isHost) {
-  const all = v.settings.custom.map((c, i) => ({ real: c[0], imp: c[1], by: c[2], i }));
-  const mine = all.filter(c => c.by === v.me);
-  const shown = isHost ? all : mine;
-  const others = all.length - mine.length;
-  const canAdd = isHost || mine.length < 3;
-  return `<div class="card jokes"><h2>✏️ Inside jokes${all.length ? ` <span class="count">${all.length}</span>` : ''}</h2>
-    <p class="tag">Add questions about your group. Make the two point at opposite kinds of people, so the imposter has to bluff.</p>
-    ${shown.map(c => `<div class="cq">${c.by ? av(c.by, 'sm') : ''}<div><b>…${esc(c.real)}?</b><span>vs …${esc(c.imp)}?</span></div>${isHost || c.by === v.me ? `<button class="x" data-a="delCustom" data-i="${c.i}" aria-label="Remove">✕</button>` : ''}</div>`).join('')}
-    ${!isHost && others ? `<p class="tag">+ ${plural(others, 'secret question')} from others 🤫</p>` : ''}
-    ${canAdd ? `<details ${all.length ? '' : 'open'}><summary>Add a question</summary>
-      <p class="tag">Tip: write <b>{name}</b> and a random player's name gets dropped in, e.g. "borrow {name}'s charger".</p>
-      <input id="cReal" maxlength="90" placeholder="Most likely to… (everyone gets this)">
-      <input id="cImp" maxlength="90" placeholder="Most likely to… (the imposter gets this)">
-      <button class="alt" data-a="addCustom">Add question</button></details>` : `<p class="tag">You've added 3, nice.</p>`}
-  </div>`;
-}
-
-// ---------- round screens ----------
-function pickGrid(ids, selected, action) {
-  return `<div class="grid">${ids.map((id, i) => `<button class="${id === selected ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}${badge(id)}</span></button>`).join('')}</div>`;
-}
-
-function waitingFor(v, doneIds, isHost) {
-  const missing = v.roundPlayers.filter(id => !doneIds.includes(id) && v.players.find(p => p.id === id && p.connected));
-  if (!missing.length) return '';
-  return `<div class="waitrow"><span class="faces">${missing.map(id => av(id, 'sm')).join('')}</span>
-    <span class="tag">Waiting for ${missing.map(id => esc(nameOf(id))).join(', ')}</span>
-    ${isHost ? `<button class="link" data-a="skip">Skip</button>` : ''}</div>`;
-}
-
-function answerScreen(v, isHost) {
-  return `
-    <div class="flash"><div><small>Round</small>${v.round}</div></div>
-    <div class="card qcard"><div class="q"><small>Your secret question</small>${mlt(v.myQuestion)}</div></div>
-    <p class="hint">${v.myAnswer ? '🔒 Locked in. You can still change your pick.' : 'Pick a player. Only you can see your question.'}</p>
-    ${pickGrid(v.roundPlayers, v.myAnswer, 'answer')}
-    ${waitingFor(v, v.answered, isHost)}`;
-}
-
-function picksList(v, cur = null, doneUpTo = -1) {
-  return `<ul class="list picks">${v.roundPlayers.map((id, i) => {
-    const pos = v.order ? v.order.indexOf(id) : -1;
-    const cls = id === cur ? 'cur' : pos >= 0 && pos < doneUpTo ? 'done' : '';
-    return `<li class="${cls}" style="--i:${i}"><span class="who">${av(id)}${esc(nameOf(id))}</span><span class="who arrow">${v.answers[id] ? av(v.answers[id]) + '<b>' + esc(nameOf(v.answers[id])) + '</b>' : '<span class="tag">no pick</span>'}</span></li>`;
-  }).join('')}</ul>`;
-}
-
-function explainScreen(v, isHost) {
-  const cur = v.order[v.spot];
-  const mine = cur === v.me;
-  const spotKey = v.round + ':' + v.spot;
-  const spotNew = spotKey !== lastSpotKey;
-  lastSpotKey = spotKey;
-  return `
-    <div class="flash"><div>Picks are in!</div></div>
-    <div class="card qcard"><div class="q"><small>The question was</small>${mlt(v.realQuestion)}</div>
-      <div class="tag">One of you answered a different question. Whose pick doesn't fit?</div></div>
-    <div class="card spot ${spotNew ? 'spotnew' : ''}" style="--n:${v.roundPlayers.length}">
-      <div class="spothead">${av(cur, 'lg')}<div><div class="label">${mine ? 'Your turn' : 'Explaining'} · ${v.spot + 1}/${v.order.length}</div>
-        <div class="spotname">${mine ? 'Why did you pick' : esc(nameOf(cur)) + ' picked'} ${v.answers[cur] ? `<span class="who">${av(v.answers[cur], 'sm')}<b>${esc(nameOf(v.answers[cur]))}</b></span>` : '…'}${mine ? '?' : ''}</div></div>
-        </div>
-      ${mine ? `<p class="hint">Explain out loud. Take your time.</p>` : ''}
-      ${isHost ? `<button class="go" data-a="doneExplain">${v.spot + 1 < v.order.length ? `Next: ${esc(nameOf(v.order[v.spot + 1]))} →` : 'Everyone’s explained. Start voting →'}</button>`
-        : `<p class="tag center">The host moves to the next player.</p>`}
-    </div>
-    <div class="card"><h2>Everyone's picks</h2>${picksList(v, cur, v.spot)}</div>`;
-}
-
-function voteScreen(v, isHost) {
-  return `
-    <div class="card qcard"><div class="q"><small>Vote</small>Who's the imposter?</div>
-      <div class="tag">The question was: ${mlt(v.realQuestion)}</div>
-      <div class="tag">Discuss as long as you like. You can change your vote until the host reveals.</div></div>
-    ${pickGrid(v.roundPlayers.filter(id => id !== v.me), v.myVote, 'vote')}
-    ${voteStatus(v, isHost)}
-    <div class="card"><h2>Picks</h2>${picksList(v)}</div>`;
-}
-
-function voteStatus(v, isHost) {
-  const done = v.voted.filter(id => v.roundPlayers.includes(id)).length;
-  const all = done >= v.roundPlayers.length;
-  return `<div class="card center votestatus">
-    <div class="faces big">${v.roundPlayers.map(id => `<span class="rf ${v.voted.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
-    <p class="tag">${all ? 'Everyone has voted.' : `${done}/${v.roundPlayers.length} voted`}</p>
-    ${isHost ? `<button class="${all ? 'go' : 'alt'}" data-a="skip" ${done ? '' : 'disabled'}>${all ? 'Reveal the imposter 🎭' : 'Close voting and reveal'}</button>`
-      : `<p class="tag">${all ? 'Waiting for the host to reveal…' : 'The host reveals when everyone’s ready.'}</p>`}
-  </div>`;
-}
-
-// Blind reveal: each vote flips in one at a time, then the most-voted player is stamped.
-function tallyScreen(v) {
-  const n = v.voteOrder.length;
-  const pos = {}; v.voteOrder.forEach((voter, i) => { pos[voter] = i; });
-  const end = 1.5 + n * 0.6;
-  const rows = v.roundPlayers.map(id => {
-    const voters = v.voteOrder.filter(voter => v.votes[voter] === id);
-    return `<li class="trow ${id === v.outId ? 'out' : ''}"><span class="who">${av(id)}${esc(nameOf(id))}${badge(id)}</span>
-      <div class="voters">${voters.map(voter => `<span class="vchip flipin" style="--d:${pos[voter]}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div></li>`;
-  }).join('');
-  return `
-    <div class="flash"><div>The votes are in</div></div>
-    <div class="card qcard"><div class="q"><small>The question was</small>${mlt(v.realQuestion)}</div></div>
-    <div class="card"><h2>Who voted for who</h2><ul class="list tally" style="--end:${end}s">${rows}</ul></div>
-    <div class="card center outcard" style="--end:${end}s">
-      ${v.outId ? `<div class="label">Most votes</div><div class="outname">${av(v.outId, 'lg')}<b>${esc(nameOf(v.outId))}</b></div><p class="tag">But were they the imposter…?</p>`
-        : `<div class="big warm">It's a tie!</div><p class="tag">Nobody gets voted out…</p>`}
-    </div>`;
-}
-
-function resultScreen(v, isHost) {
-  const r = v.result;
-  const imps = v.imposters;
-  const impNames = imps.map(id => esc(nameOf(id))).join(' & ');
-  let stamp, line;
-  if (r.caughtId) { stamp = `<div class="big good stamp">Caught! 🎯</div>`; line = `You voted out <b>${esc(nameOf(r.caughtId))}</b>, and they were the imposter.`; }
-  else { stamp = `<div class="big bad stamp">Escaped! 😈</div>`; line = `<b>${impNames}</b> ${imps.length > 1 ? 'were the imposters' : 'was the imposter'}${r.outId ? `, and you voted out ${esc(nameOf(r.outId))}` : ', and the vote was a tie'}.`; }
-  if (r.caughtId && imps.length > 1) line += ` <b>${esc(nameOf(imps.find(id => id !== r.caughtId)))}</b> was also an imposter and escaped.`;
-  const tally = v.roundPlayers.map(id => [id, r.tally[id] || 0]).sort((a, b) => b[1] - a[1]);
-  const most = Math.max(1, ...tally.map(t => t[1]));
-  const h = v.highlight;
-  return `
-    <div class="flash suspense"><div>The imposter was<span class="dots"><i></i><i></i><i></i></span></div></div>
-    <div class="card verdict"><div class="center imp">${imps.map(id => av(id, 'xl')).join('')}</div>
-      ${stamp}<p class="center">${line}</p>
-      <div class="qpair"><div><small>Imposter's question</small>${mlt(v.imposterQuestion)}</div><div><small>Everyone else</small>${mlt(v.realQuestion)}</div></div></div>
-    ${streakCard(r.streaks)}
-    ${h ? `<div class="card highlight"><div class="label">The group has spoken</div>
-      <div class="hl">${av(h.id, 'lg')}<div>${verdictHtml(h.n, h.crew, h.id, v.realQuestion)}</div></div></div>` : ''}
-    <div class="card"><h2>Who voted for who</h2><ul class="list">
-      ${tally.map(([id, n], i) => {
-        const voters = Object.keys(v.votes).filter(voter => v.votes[voter] === id);
-        return `<li class="vrow" style="--i:${i};--w:${n / most * 100}%"><span class="who">${av(id)}${esc(nameOf(id))}${imps.includes(id) ? ' 😈' : ''}</span><span class="vcount">${plural(n, 'vote')}</span>
-          ${voters.length ? `<div class="voters">${voters.map(voter => `<span class="vchip ${imps.includes(id) ? 'right' : ''}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div>` : ''}</li>`;
-      }).join('')}
-      ${(() => { const none = v.roundPlayers.filter(id => !(id in v.votes)); return none.length ? `<li class="novote"><span class="tag">Didn't vote: ${none.map(id => esc(nameOf(id))).join(', ')}</span></li>` : ''; })()}
-    </ul></div>
-    ${scoreboard(v, r.gains, isHost)}
-    ${readyCard(v, isHost)}`;
-}
-
-// Ready check between rounds. Only connected players from this round are waited on; anyone who
-// joined mid-round or dropped out is shown but never blocks, and the host can always start.
-function readyCard(v, isHost) {
-  const need = v.needReady;
-  const ready = need.filter(id => v.ready.includes(id));
-  const waiting = need.filter(id => !v.ready.includes(id));
-  const extras = v.players.filter(p => p.connected && !need.includes(p.id));
-  const iAmReady = v.ready.includes(v.me);
-  const label = v.last ? 'the final results' : 'the next round';
-  return `<div class="card readycard">
-    <div class="faces big">${need.map(id => `<span class="rf ${v.ready.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
-    <p class="tag center">${ready.length}/${need.length} ready for ${label}${waiting.length && waiting.length <= 3 ? ` · waiting for ${waiting.map(id => esc(nameOf(id))).join(', ')}` : ''}</p>
-    ${extras.length ? `<p class="tag center">👋 ${extras.map(p => esc(p.name)).join(', ')} ${extras.length > 1 ? 'join' : 'joins'} in the next round</p>` : ''}
-    ${iAmReady ? `<button disabled>Waiting for others…</button>`
-      : `<button class="go" data-a="ready">${!v.inRound ? 'Deal me in ✋' : v.last ? "I'm ready, show results 🏆" : "I'm ready ✋"}</button>`}
-    ${isHost ? `<button class="${waiting.length ? 'alt' : 'link'}" data-a="next">${v.last ? 'Show results now' : 'Start next round now'}</button>
-      ${v.last ? '' : `<button class="link" data-a="end">End game & show results</button>`}` : ''}
-  </div>`;
-}
-
-// Group matching streaks so 4 people on a 2-round streak is one line, not four.
-function streakCard(streaks) {
-  if (!streaks || !streaks.length) return '';
-  const groups = {};
-  for (const st of streaks) (groups[(st.liar ? 'L' : 'C') + st.n] ||= []).push(st);
-  const names = ids => { const n = ids.map(id => `<b>${esc(nameOf(id))}</b>`); return n.length > 1 ? n.slice(0, -1).join(', ') + ' & ' + n[n.length - 1] : n[0]; };
-  return `<div class="card streaks">${Object.values(groups).sort((a, b) => b[0].n - a[0].n).map(g => {
-    const ids = g.map(st => st.id), many = ids.length > 1, { n, liar } = g[0];
-    return `<div class="hl"><span class="faces">${ids.map(id => av(id, 'sm')).join('')}</span><div>${names(ids)} ${many ? 'are' : 'is'} ${liar ? `a lucky liar 🍀 <b>${n} escapes in a row</b>` : `on fire 🔥 <b>${n} catches in a row</b>`}</div></div>`;
-  }).join('')}</div>`;
-}
-
-function scoreboard(v, gains = {}, isHost = false) {
-  const ps = [...v.players].sort((a, b) => b.score - a.score);
-  return `<div class="card"><h2>Scores</h2><ul class="list">
-    ${ps.map((p, i) => `<li class="${p.connected ? '' : 'off'}" style="--i:${i}"><span class="who"><span class="rank">${i + 1}</span>${av(p.id)}${esc(p.name)}${badge(p.id)}</span>
-      <span class="score">${gains[p.id] ? `<span class="gain">+${gains[p.id]}</span>` : ''}<b>${p.score}</b>${isHost && p.id !== v.me && !p.connected ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove">✕</button>` : ''}</span></li>`).join('')}</ul></div>`;
-}
-
-function spectator(v, isHost) {
-  const between = v.phase === 'result';
-  return `<div class="card center">${between ? '<div class="big">👋</div>' : '<div class="spinner"></div>'}
-      <h2>${between ? `You're in from round ${v.round + 1}` : `Round ${v.round} in progress`}</h2>
-      <p class="mute">${between ? 'Tap ready and you’ll be dealt into the next round.' : 'You’ll be dealt in from the next round. React while you wait!'}</p></div>
-    ${between ? readyCard(v, isHost) : ''}${scoreboard(v)}`;
-}
-
-function gameOver(v, isHost) {
-  const ranked = [...v.players].sort((a, b) => b.score - a.score);
-  const pod = [[ranked[1], 2, 'p2'], [ranked[0], 1, 'p1'], [ranked[2], 3, 'p3']].filter(x => x[0]);
-  return `
-    <div class="flash"><div><small>Game over</small>🏆</div></div>
-    <div class="podium">${pod.map(([p, n, c]) => `<div class="pcol ${c}"><div class="pav">${n === 1 ? '<span class="crown">👑</span>' : ''}${av(p.id, n === 1 ? 'xl' : 'lg')}</div>
-      <div class="pname">${esc(p.name)}</div><div class="pblock"><b>${n}</b><span>${p.score} pts</span></div></div>`).join('')}</div>
-    ${v.titles.length ? `<div class="card titles"><h2>Awards</h2>${v.titles.map((t, i) => `<div class="award" style="--i:${i}"><span class="ae">${t.emoji}</span><div><b>${esc(t.title)}</b><span class="tag">${esc(t.detail)}</span></div><span class="who">${av(t.id, 'sm')}${esc(nameOf(t.id))}</span></div>`).join('')}</div>` : ''}
-    ${v.shame.length ? `<div class="card shame"><h2>Hall of Shame 🏛️</h2>${v.shame.map((x, i) => `<div class="shamerow" style="--i:${i}">${av(x.id, 'sm')}<div>${verdictHtml(x.n, x.crew, x.id, x.q)}</div></div>`).join('')}</div>` : ''}
-    ${scoreboard(v)}
-    <button class="go" data-a="shareCard">Share results 📸</button>
-    ${isHost ? `<button class="alt" data-a="again">Play again with this group</button>` : `<p class="tag center">The host can start a new game.</p>`}`;
-}
-
-// ======================================================================
 // Photo: crop to a square and shrink so it's tiny to send
 // ======================================================================
 function loadPhoto(file) {
@@ -1077,6 +671,7 @@ app.addEventListener('click', async e => {
     case 'skip': act({ t: 'skip' }); break;
     case 'ready': act({ t: 'ready' }); break;
     case 'next': act({ t: 'next' }); break;
+    case 'resultNext': act({ t: 'resultNext' }); break;
     case 'end': if (confirm('End the game now and show the final results?')) act({ t: 'end' }); break;
     case 'again': act({ t: 'again' }); break;
     case 'share': {
@@ -1088,14 +683,14 @@ app.addEventListener('click', async e => {
       break;
     }
     case 'shareCard': {
-      b.disabled = true; b.textContent = 'Making your card…';
+      const label = b.innerHTML; b.disabled = true; b.textContent = 'Making your card…';
       try {
         const blob = await makeShareCard(view, photos, location.origin + location.pathname);
         const file = new File([blob], 'whos-most-likely-to.png', { type: 'image/png' });
         if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Who's Most Likely To" });
         else { const u = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = u; l.download = file.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
       } catch { /* share dismissed */ }
-      b.disabled = false; b.textContent = 'Share results 📸';
+      b.disabled = false; b.innerHTML = label;
       break;
     }
   }

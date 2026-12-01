@@ -1,0 +1,506 @@
+'use strict';
+// Everything the player sees: icons, avatars, logo, and one render function per screen.
+// Game state lives in app.js; this file only reads `view` and returns HTML.
+
+// ---------------------------------------------------------------------------
+// Icons: one consistent 24px line set (no emoji in the interface; emoji are for reactions only)
+// ---------------------------------------------------------------------------
+const ICONS = {
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  share: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
+  sound: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
+  mute: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
+  crown: '<path d="M3.5 8.5l4.5 4 4-7 4 7 4.5-4-2 10h-13z"/>',
+  flame: '<path d="M12 3c.5 3.5 5 5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-3.5 2-5.5 1.5 1 2.5 2.5 2.5 4.5 1-1.5 1-4.5.5-9z"/>',
+  spark: '<path d="M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9z"/>',
+  camera: '<path d="M4 8.5h3.5l1.8-2.5h5.4l1.8 2.5H20V19H4z"/><circle cx="12" cy="13.5" r="3.2"/>',
+  lock: '<rect x="5.5" y="11" width="13" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>',
+  trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7"/>',
+  pencil: '<path d="M5 19l1-4L16 5l3 3L9 18z"/>',
+  users: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M16 6.5a3 3 0 0 1 0 5.5M17.5 19a5.5 5.5 0 0 0-2.5-4.6"/>',
+};
+const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+
+// ---------------------------------------------------------------------------
+// Logo: a chunky hand pointing at someone (the whole game in one gesture)
+// ---------------------------------------------------------------------------
+const HAND = `<svg class="hand" viewBox="0 0 124 100" aria-hidden="true">
+  <g stroke="#001219" stroke-width="5" stroke-linejoin="round">
+    <rect x="2" y="34" width="18" height="46" rx="5" fill="#005f73"/>
+    <rect x="16" y="28" width="50" height="56" rx="17" fill="#bb3e03"/>
+    <rect x="46" y="27" width="74" height="21" rx="10.5" fill="#bb3e03"/>
+    <rect x="44" y="45" width="28" height="15" rx="7.5" fill="#bb3e03"/>
+    <rect x="44" y="58" width="27" height="15" rx="7.5" fill="#bb3e03"/>
+    <rect x="42" y="71" width="24" height="14" rx="7" fill="#bb3e03"/>
+    <rect x="28" y="10" width="17" height="30" rx="8.5" fill="#bb3e03"/>
+  </g></svg>`;
+const logo = (size = '') => `<div class="logo ${size}">${HAND}<h1>Who’s Most<br><span>Likely To</span></h1></div>`;
+
+// ---------------------------------------------------------------------------
+// Avatars: a player's photo, or an illustrated character picked from their id
+// ---------------------------------------------------------------------------
+const SKIN = ['#f6d1b1', '#e8b48f', '#c98f65', '#9c6644', '#6b4430'];
+const HAIR = ['#001219', '#3b2518', '#7a4a24', '#c9a15a', '#9b2226'];
+const BG = ['#0a9396', '#94d2bd', '#ee9b00', '#ca6702', '#005f73', '#e9d8a6', '#ae2012'];
+function hashOf(id) { let h = 2166136261; for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
+
+function characterSvg(id) {
+  const h = hashOf(id), pick = (arr, shift) => arr[(h >>> shift) % arr.length];
+  const skin = pick(SKIN, 0), hair = pick(HAIR, 3), bg = pick(BG, 6);
+  const hairStyle = (h >>> 9) % 5, eyes = (h >>> 12) % 4, mouth = (h >>> 15) % 4, glasses = (h >>> 18) % 5 === 0;
+  const ink = '#001219';
+  const hairs = [
+    `<path d="M26 44c0-16 10-25 24-25s24 9 24 25c-6-7-14-10-24-10s-18 3-24 10z" fill="${hair}"/>`,
+    `<circle cx="50" cy="17" r="9" fill="${hair}"/><path d="M27 45c0-16 10-24 23-24s23 8 23 24c-5-6-13-9-23-9s-18 3-23 9z" fill="${hair}"/>`,
+    `<g fill="${hair}"><circle cx="32" cy="34" r="9"/><circle cx="42" cy="25" r="10"/><circle cx="55" cy="24" r="10"/><circle cx="67" cy="32" r="9"/></g>`,
+    `<path d="M25 52c-2-20 9-32 25-32s27 12 25 32c-3-9-8-15-14-17-8 5-24 5-36 17z" fill="${hair}"/>`,
+    `<path d="M23 70c-4-30 6-50 27-50s31 20 27 50h-7c2-14-1-26-20-31-19 5-22 17-20 31z" fill="${hair}"/>`,
+  ];
+  const eyeSets = [
+    `<circle cx="42" cy="52" r="3.2" fill="${ink}"/><circle cx="58" cy="52" r="3.2" fill="${ink}"/>`,
+    `<path d="M38 53q4-5 8 0M54 53q4-5 8 0" stroke="${ink}" stroke-width="3" fill="none" stroke-linecap="round"/>`,
+    `<circle cx="42" cy="52" r="3.2" fill="${ink}"/><path d="M54 52h8" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`,
+    `<path d="M38 52h8M54 52h8" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`,
+  ];
+  const mouths = [
+    `<path d="M43 63q7 7 14 0" stroke="${ink}" stroke-width="3" fill="none" stroke-linecap="round"/>`,
+    `<path d="M43 62h14q0 8-7 8t-7-8z" fill="${ink}"/>`,
+    `<path d="M44 65h12" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`,
+    `<path d="M44 65q8 2 13-4" stroke="${ink}" stroke-width="3" fill="none" stroke-linecap="round"/>`,
+  ];
+  const specs = glasses ? `<g stroke="${ink}" stroke-width="2.5" fill="none"><circle cx="42" cy="52" r="7"/><circle cx="58" cy="52" r="7"/><path d="M49 52h2"/></g>` : '';
+  const back = hairStyle === 4 ? hairs[4] : '';
+  return `<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="${bg}"/>${back}
+    <path d="M24 100c2-16 13-24 26-24s24 8 26 24z" fill="${hair === '#001219' ? '#0a9396' : '#005f73'}"/>
+    <circle cx="50" cy="52" r="24" fill="${skin}"/>${hairStyle === 4 ? hairs[0] : hairs[hairStyle]}${eyeSets[eyes]}${mouths[mouth]}${specs}</svg>`;
+}
+
+function av(id, cls = '') {
+  const src = photos[id];
+  if (validPhoto(src)) return `<img class="av ${cls}" src="${src}" alt="">`;
+  return `<span class="av ${cls}">${characterSvg(id)}</span>`;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+let toastTimer = null;
+function toast(text, ms = 2200) {
+  clearTimeout(toastTimer);
+  if (!text) { toastEl.className = ''; return; }
+  toastEl.textContent = text; toastEl.className = 'show';
+  if (ms) toastTimer = setTimeout(() => { toastEl.className = ''; }, ms);
+}
+
+function showReaction(from, e) {
+  if (!REACTIONS.includes(e)) return;
+  Sound.play('react');
+  const el = document.createElement('div');
+  el.className = 'float';
+  el.style.left = (8 + Math.random() * 78) + '%';
+  el.style.setProperty('--drift', (Math.random() * 60 - 30) + 'px');
+  el.innerHTML = `<span class="e">${e}</span>${view && view.players.some(p => p.id === from) ? av(from, 'xs') : ''}`;
+  fxLayer.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+function nameOf(id) { const p = view && view.players.find(x => x.id === id); return p ? p.name : '?'; }
+const joinUrl = code => location.origin + location.pathname + '?room=' + code + (LOCAL ? '&local=1' : '');
+const mlt = q => esc(asQuestion(q));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const listNames = ids => { const n = ids.map(id => `<b>${esc(nameOf(id))}</b>`); return n.length > 1 ? n.slice(0, -1).join(', ') + ' & ' + n[n.length - 1] : (n[0] || ''); };
+
+function verdictHtml(n, crew, id, q) {
+  return isFullQ(q)
+    ? `<b>${n} of ${crew}</b> picked <b>${esc(nameOf(id))}</b> for “${esc(asQuestion(q))}”`
+    : `<b>${n} of ${crew}</b> think <b>${esc(nameOf(id))}</b> is most likely to ${esc(q)}.`;
+}
+function badge(id) {
+  const p = view && view.players.find(x => x.id === id);
+  if (!p) return '';
+  return (p.streak >= 2 ? `<span class="streak" title="Caught the imposter ${p.streak} rounds in a row">${icon('flame')}${p.streak}</span>` : '')
+    + (p.impStreak >= 2 ? `<span class="streak liar" title="Got away ${p.impStreak} rounds in a row">${icon('spark')}${p.impStreak}</span>` : '');
+}
+
+// ---------------------------------------------------------------------------
+// Rendering. Animations play only when the screen changes, not on every update.
+// ---------------------------------------------------------------------------
+let lastKey = '', lastSpotKey = '', seenPlayers = new Set(), justPicked = null;
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function setScreen(name, tone) {
+  document.body.dataset.screen = name;
+  document.body.dataset.tone = tone || '';
+}
+
+function render() {
+  const keep = captureInputs();
+  if (errorMsg) renderError();
+  else if (!role) renderHome();
+  else if (!view) { setScreen('home'); app.className = 'enter'; app.innerHTML = `${logo('sm')}<div class="panel center"><div class="spinner"></div><p>${esc(status)}</p></div>`; }
+  else renderGame();
+  restoreInputs(keep);
+  document.body.classList.toggle('reacting', !!document.querySelector('.reactbar'));
+}
+
+// Keep typed text and focus when a state update re-renders the screen.
+function captureInputs() {
+  const a = document.activeElement, vals = {};
+  app.querySelectorAll('input[id]:not([type=file])').forEach(i => { vals[i.id] = i.value; });
+  return { vals, focus: a && a.id && app.contains(a) ? a.id : null, sel: a && a.selectionStart };
+}
+function restoreInputs(k) {
+  for (const [id, val] of Object.entries(k.vals)) { const i = document.getElementById(id); if (i && i.dataset.keep !== 'no') i.value = val; }
+  if (k.focus) { const f = document.getElementById(k.focus); if (f) { f.focus(); try { f.setSelectionRange(k.sel, k.sel); } catch { /* not a text input */ } } }
+}
+
+const SCREEN_TONE = { lobby: 'cream', answer: 'navy', explain: 'teal', vote: 'rust', tally: 'ink', gameover: 'amber' };
+
+function renderGame() {
+  const v = view;
+  const isHost = v.hostId === v.me;
+  const step = v.phase === 'result' ? (v.step || 0) : 0;
+  const key = v.phase + ':' + v.round + ':' + v.inRound + ':' + step;
+  const fresh = key !== lastKey;
+  lastKey = key;
+  let tone = SCREEN_TONE[v.phase] || 'cream';
+  if (v.phase === 'result') tone = step === 0 ? (v.result.caughtId ? 'teal' : 'wine') : step === 1 ? 'cream' : 'navy';
+  if (!v.inRound && !['lobby', 'gameover'].includes(v.phase)) tone = 'navy';
+  setScreen(v.phase, tone);
+  const roundLabel = v.round && !['lobby', 'gameover'].includes(v.phase) ? `Round ${v.round}/${v.rounds}` : `Room ${esc(v.code)}`;
+  const header = `<header class="top">
+      <span class="roomtag">${roundLabel}</span>
+      <button class="iconbtn" data-a="mute" aria-label="${Sound.muted ? 'Turn sound on' : 'Mute'}">${icon(Sound.muted ? 'mute' : 'sound')}</button>
+      <span class="me">${esc(nameOf(v.me))}${av(v.me, 'sm')}</span></header>`;
+  let body;
+  if (v.phase === 'lobby') body = lobby(v, isHost);
+  else if (v.phase === 'gameover') body = gameOver(v, isHost);
+  else if (!v.inRound) body = spectator(v, isHost);
+  else body = { answer: answerScreen, explain: explainScreen, vote: voteScreen, tally: tallyScreen, result: resultScreen }[v.phase](v, isHost);
+  const reacts = ['explain', 'vote', 'tally', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
+    ? `<nav class="reactbar">${REACTIONS.map(e => `<button data-a="react" data-e="${e}" aria-label="React ${e}">${e}</button>`).join('')}</nav>` : '';
+  app.className = (fresh && !REDUCED ? 'enter ' : '') + 'ph-' + v.phase + (v.phase === 'result' ? ' step-' + step : '');
+  app.innerHTML = header + body + reacts;
+  if (fresh) phaseSounds(v, step);
+  for (const p of v.players) seenPlayers.add(p.id);
+  justPicked = null;
+  const qr = document.getElementById('qr');
+  if (qr && window.qrcode) { const q = qrcode(0, 'M'); q.addData(joinUrl(v.code)); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
+}
+
+function phaseSounds(v, step) {
+  if (REDUCED) return;
+  if (v.phase === 'answer' && v.inRound) { Sound.play('whoosh'); Sound.play('flip', 0.9); }
+  if (v.phase === 'explain') { Sound.play('whoosh'); Sound.play('flip', 0.5); }
+  if (v.phase === 'vote') Sound.play('pop');
+  if (v.phase === 'tally') {
+    v.voteOrder.forEach((_, i) => Sound.play('flip', 1.0 + i * 0.6));
+    Sound.play('stamp', 1.0 + v.voteOrder.length * 0.6 + 0.3);
+  }
+  if (v.phase === 'result' && step === 0 && v.inRound) {
+    const iWon = v.imposters.includes(v.me) ? !v.result.crewWin : v.result.crewWin;
+    Sound.play('drumroll', 1.6); Sound.play('stamp', 1.75);
+    Sound.play(iWon ? 'win' : 'lose', 2.0);
+    if (iWon) setTimeout(confetti, 1850);
+  }
+  if (v.phase === 'result' && step > 0) Sound.play('whoosh');
+  if (v.phase === 'gameover') { Sound.play('fanfare', 0.6); setTimeout(confetti, 900); }
+}
+
+// ---------------------------------------------------------------------------
+// Home
+// ---------------------------------------------------------------------------
+function renderHome() {
+  setScreen('home', 'cream');
+  app.className = 'enter'; lastKey = '';
+  const joining = !!roomToJoin;
+  const saved = savedGame();
+  const s = saved && (!joining || saved.G.code === roomToJoin) ? saved : null;
+  app.innerHTML = `
+    ${logo()}
+    <p class="tagline">One of you got a different question. Find them.</p>
+    ${s ? `<div class="panel resume"><div><b>Your game in room ${esc(s.G.code)}</b><span>${plural(s.G.players.length, 'player')}${s.G.round ? ` · round ${s.G.round} of ${s.G.settings.rounds}` : ''}</span></div>
+        <div class="row"><button data-a="resume">Resume</button><button class="ghost" data-a="discard">Discard</button></div></div>` : ''}
+    <div class="panel join">
+      <label class="pickphoto">${myPhoto ? `<img class="av xl" src="${myPhoto}" alt="">` : `<span class="av xl empty">${icon('camera')}</span>`}
+        <input id="photo" type="file" accept="image/*" hidden><span class="plus">${icon('plus')}</span></label>
+      <input id="name" maxlength="16" placeholder="Your name" value="${esc(myName)}" autocomplete="off" data-keep="no" aria-label="Your name">
+      ${joining
+        ? `<button data-a="join">Join room ${esc(roomToJoin)}</button>
+           <button class="text" data-a="home">Host your own game instead</button>`
+        : `<button data-a="host">Host a game</button>
+           <div class="row joinrow"><input id="code" maxlength="4" placeholder="CODE" class="codein" autocomplete="off" autocapitalize="characters" data-keep="no" aria-label="Room code">
+           <button class="ghost" data-a="join">Join</button></div>`}
+    </div>
+    <ol class="howto">
+      <li><span><b>Pick.</b> Everyone gets the same question about the group. Except one of you.</span></li>
+      <li><span><b>Explain.</b> All picks are revealed. Defend yours.</span></li>
+      <li><span><b>Vote.</b> Catch the one who got a different question.</span></li>
+    </ol>`;
+}
+
+function renderError() {
+  setScreen('home', 'cream');
+  app.className = 'enter'; lastKey = '';
+  app.innerHTML = `${logo('sm')}
+    <div class="panel"><p class="err">${esc(errorMsg)}</p>
+    ${role === 'client' && link.code ? `<button data-a="rejoin">Try again</button>` : ''}
+    <button class="ghost" data-a="home">Back to start</button></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Lobby
+// ---------------------------------------------------------------------------
+function lobby(v, isHost) {
+  const n = v.players.filter(p => p.connected).length;
+  const st = v.settings;
+  const need = MIN_PLAYERS - n;
+  return `
+    <section class="invite">
+      <div class="qr" id="qr"></div>
+      <div><div class="code">${esc(v.code)}</div><p>Scan, or open the link and enter the code.</p>
+      <button class="ghost small" data-a="share">${icon('share')} Share link</button></div>
+    </section>
+    <section class="panel">
+      <h2>${icon('users')} ${plural(n, 'player')}</h2>
+      <ul class="roster">
+      ${v.players.map(p => `<li class="${p.connected ? '' : 'off'}${seenPlayers.has(p.id) ? '' : ' new'}">${av(p.id, 'md')}<span>${esc(p.name)}${p.id === v.hostId ? icon('crown', 'host') : ''}${p.id === v.me ? '<i>you</i>' : ''}</span>
+        ${isHost && p.id !== v.me ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">${icon('x')}</button>` : ''}</li>`).join('')}
+      </ul>${need > 0 ? `<p class="hint">Need ${plural(need, 'more player')} to start.</p>` : ''}
+    </section>
+    ${jokesCard(v, isHost)}
+    ${isHost ? settingsCard(v) : `<section class="panel quiet"><h2>Settings</h2><p>${st.rounds} rounds · ${st.packs.filter(isPackKey).map(k => PACKS[k].name).join(', ')}${st.explain === 'quick' ? ' · quick explain' : ''}</p></section>`}
+    ${isHost
+      ? `<div class="dock"><button class="go" data-a="start" ${n < MIN_PLAYERS || !v.deckSize ? 'disabled' : ''}>${n < MIN_PLAYERS ? `Need ${plural(need, 'more player')}` : !v.deckSize ? 'Pick a question pack' : 'Start the game'}</button></div>`
+      : `<p class="waiting"><span class="dots"><i></i><i></i><i></i></span> Waiting for the host to start</p>`}`;
+}
+
+function seg(name, value, options, fmt = x => x) {
+  return `<div class="seg">${options.map(o => `<button class="${o === value ? 'on' : ''}" data-a="set" data-k="${name}" data-v="${o}">${fmt(o)}</button>`).join('')}</div>`;
+}
+
+function settingsCard(v) {
+  const st = v.settings;
+  const n = v.players.filter(p => p.connected).length;
+  return `<section class="panel settings"><h2>Settings</h2>
+    <div class="field"><span>Rounds</span>${seg('rounds', st.rounds, [3, 5, 8, 10])}</div>
+    <div class="field"><span>Imposters</span>${seg('imposters', st.imposters, [1, 2])}</div>
+    ${st.imposters === 2 && n < 7 ? `<p class="hint">Two imposters kicks in at 7 players.</p>` : ''}
+    <div class="field"><span>Explaining</span>${seg('explain', st.explain || 'all', ['all', 'quick'], x => x === 'all' ? 'Everyone' : 'Top 3 sus')}</div>
+    <div class="field col"><span>Questions</span>
+    <div class="chips">${Object.entries(PACKS).map(([k, p]) => `<button class="chip ${st.packs.includes(k) ? 'on' : ''}" data-a="pack" data-k="${k}">${p.name}<small>${p.pairs.length}</small></button>`).join('')}</div></div>
+  </section>`;
+}
+
+// Everyone can add up to 3 inside-joke questions. Players only see their own (no spoilers); the host sees all.
+function jokesCard(v, isHost) {
+  const all = v.settings.custom.map((c, i) => ({ real: c[0], imp: c[1], by: c[2], i }));
+  const mine = all.filter(c => c.by === v.me);
+  const shown = isHost ? all : mine;
+  const others = all.length - mine.length;
+  const canAdd = isHost || mine.length < 3;
+  return `<section class="panel jokes"><h2>${icon('pencil')} Inside jokes${all.length ? ` <span class="count">${all.length}</span>` : ''}</h2>
+    ${shown.map(c => `<div class="cq">${c.by ? av(c.by, 'sm') : ''}<div><b>${mlt(c.real)}</b><span>Imposter: ${mlt(c.imp)}</span></div>${isHost || c.by === v.me ? `<button class="x" data-a="delCustom" data-i="${c.i}" aria-label="Remove">${icon('x')}</button>` : ''}</div>`).join('')}
+    ${!isHost && others ? `<p class="hint">+ ${plural(others, 'question')} from the others, hidden until they come up.</p>` : ''}
+    ${canAdd ? `<details ${all.length ? '' : 'open'}><summary>${icon('plus')} Add a question</summary>
+      <input id="cReal" maxlength="90" placeholder="Everyone gets: borrow {name}'s charger">
+      <input id="cImp" maxlength="90" placeholder="Imposter gets: lose {name}'s charger">
+      <p class="hint">{name} becomes a random player.</p>
+      <button class="ghost" data-a="addCustom">Add</button></details>` : `<p class="hint">That's your 3.</p>`}
+  </section>`;
+}
+
+// ---------------------------------------------------------------------------
+// Round screens
+// ---------------------------------------------------------------------------
+function pickGrid(ids, selected, action) {
+  return `<div class="grid">${ids.map((id, i) => `<button class="tile ${id === selected ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}${badge(id)}</span>${id === selected ? `<i class="tick">${icon('check')}</i>` : ''}</button>`).join('')}</div>`;
+}
+
+function waitingFor(v, doneIds, isHost) {
+  const missing = v.roundPlayers.filter(id => !doneIds.includes(id) && v.players.find(p => p.id === id && p.connected));
+  if (!missing.length) return '';
+  return `<div class="waitrow"><span class="faces">${missing.map(id => av(id, 'xs')).join('')}</span>
+    <span>Waiting on ${listNames(missing)}</span>${isHost ? `<button class="text" data-a="skip">Skip</button>` : ''}</div>`;
+}
+
+function answerScreen(v, isHost) {
+  return `
+    <div class="flash"><div><small>Round</small>${v.round}</div></div>
+    <div class="qcard"><p class="eyebrow">${icon('lock')} Only you can see this</p><h2 class="question">${mlt(v.myQuestion)}</h2></div>
+    ${pickGrid(v.roundPlayers, v.myAnswer, 'answer')}
+    ${v.myAnswer ? `<p class="hint center">Locked in. You can still change it.</p>` : ''}
+    ${waitingFor(v, v.answered, isHost)}`;
+}
+
+function picksList(v, cur = null) {
+  return `<ul class="picks">${v.roundPlayers.map((id, i) => `<li class="${id === cur ? 'cur' : ''}" style="--i:${i}">${av(id, 'sm')}<span>${esc(nameOf(id))}</span>
+    <span class="to">${v.answers[id] ? `${icon('arrow')}${av(v.answers[id], 'sm')}<b>${esc(nameOf(v.answers[id]))}</b>` : '<em>no pick</em>'}</span></li>`).join('')}</ul>`;
+}
+
+function explainScreen(v, isHost) {
+  const cur = v.order[v.spot];
+  const mine = cur === v.me;
+  const spotKey = v.round + ':' + v.spot;
+  const spotNew = spotKey !== lastSpotKey;
+  lastSpotKey = spotKey;
+  const next = v.order[v.spot + 1];
+  return `
+    <div class="flash"><div>Picks are in</div></div>
+    <p class="realq">${mlt(v.realQuestion)}</p>
+    <section class="spot ${spotNew ? 'spotnew' : ''}">
+      <p class="eyebrow">${mine ? 'Your turn' : 'Explaining'} · ${v.spot + 1} of ${v.order.length}</p>
+      <div class="duel">${av(cur, 'xl')}${icon('arrow', 'big')}${v.answers[cur] ? av(v.answers[cur], 'xl') : ''}</div>
+      <h2>${mine ? 'Explain yourself.' : `${esc(nameOf(cur))} picked ${esc(nameOf(v.answers[cur]))}.`}</h2>
+      ${isHost ? `<button class="go" data-a="doneExplain">${next ? `Next: ${esc(nameOf(next))}` : 'Start voting'}${icon('arrow')}</button>` : ''}
+    </section>
+    <section class="panel"><h2>All picks</h2>${picksList(v, cur)}</section>`;
+}
+
+function voteScreen(v, isHost) {
+  const done = v.voted.filter(id => v.roundPlayers.includes(id)).length;
+  const all = done >= v.roundPlayers.length;
+  return `
+    <div class="qcard flat"><h2 class="question">Who got a different question?</h2><p class="realq">${mlt(v.realQuestion)}</p></div>
+    ${pickGrid(v.roundPlayers.filter(id => id !== v.me), v.myVote, 'vote')}
+    <div class="votestatus">
+      <div class="faces">${v.roundPlayers.map(id => `<span class="rf ${v.voted.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
+      <span>${all ? 'Everyone has voted' : `${done} of ${v.roundPlayers.length} voted`}</span>
+    </div>
+    ${isHost ? `<div class="dock"><button class="${all ? 'go' : 'ghost'}" data-a="skip" ${done ? '' : 'disabled'}>Reveal the votes</button></div>` : ''}
+    <section class="panel"><h2>All picks</h2>${picksList(v)}</section>`;
+}
+
+// Blind reveal: each vote flips in one at a time, then the most-voted player is called out.
+function tallyScreen(v) {
+  const n = v.voteOrder.length;
+  const pos = {}; v.voteOrder.forEach((voter, i) => { pos[voter] = i; });
+  const end = 1.0 + n * 0.6;
+  const rows = v.roundPlayers.map(id => {
+    const voters = v.voteOrder.filter(voter => v.votes[voter] === id);
+    return `<li class="${id === v.outId ? 'out' : ''}">${av(id, 'md')}<span>${esc(nameOf(id))}</span>
+      <div class="voters">${voters.map(voter => `<span class="vchip flipin" style="--d:${pos[voter]}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div></li>`;
+  }).join('');
+  return `
+    <h2 class="screentitle">The votes</h2>
+    <ul class="tally" style="--end:${end}s">${rows}</ul>
+    <div class="outcard" style="--end:${end}s">
+      ${v.outId ? `${av(v.outId, 'lg')}<div><p class="eyebrow">Most votes</p><h2>${esc(nameOf(v.outId))}</h2></div>` : `<div><p class="eyebrow">It's a tie</p><h2>Nobody's out</h2></div>`}
+    </div>`;
+}
+
+// Results come in three host-paced steps: the verdict, the receipts, the scores.
+function resultScreen(v, isHost) {
+  const step = v.step || 0;
+  const nextBtn = label => isHost ? `<div class="dock"><button class="go" data-a="resultNext">${label}${icon('arrow')}</button></div>` : `<p class="waiting">The host will move on</p>`;
+  if (step === 0) return verdictStep(v) + nextBtn('See the votes');
+  if (step === 1) return receiptsStep(v) + nextBtn('Scores');
+  return scoresStep(v, isHost);
+}
+
+function verdictStep(v) {
+  const r = v.result, imps = v.imposters;
+  const caught = !!r.caughtId;
+  const word = caught ? 'Caught.' : 'Got away.';
+  let line;
+  if (caught) line = `${esc(nameOf(r.caughtId))} had a different question.`;
+  else line = `${listNames(imps)} had a different question${r.outId ? `. You voted out ${esc(nameOf(r.outId))}.` : '. The vote was a tie.'}`;
+  if (caught && imps.length > 1) line += ` ${esc(nameOf(imps.find(id => id !== r.caughtId)))} was also lying, and got away.`;
+  return `
+    <div class="flash suspense"><div>The imposter was</div></div>
+    <section class="verdict">
+      <div class="imp">${imps.map(id => av(id, 'hero')).join('')}</div>
+      <div class="stamp">${word}</div>
+      <p class="line">${line}</p>
+      <div class="qpair">
+        <div><p class="eyebrow">Their question</p>${mlt(v.imposterQuestion)}</div>
+        <div><p class="eyebrow">Everyone else</p>${mlt(v.realQuestion)}</div>
+      </div>
+    </section>`;
+}
+
+function receiptsStep(v) {
+  const r = v.result, imps = v.imposters;
+  const tally = v.roundPlayers.map(id => [id, r.tally[id] || 0]).sort((a, b) => b[1] - a[1]);
+  const most = Math.max(1, ...tally.map(t => t[1]));
+  const none = v.roundPlayers.filter(id => !(id in v.votes));
+  const h = v.highlight;
+  return `
+    <h2 class="screentitle">The receipts</h2>
+    ${h ? `<section class="panel highlight">${av(h.id, 'lg')}<p>${verdictHtml(h.n, h.crew, h.id, v.realQuestion)}</p></section>` : ''}
+    ${streakCard(r.streaks)}
+    <section class="panel"><h2>Who voted for who</h2><ul class="votes">
+      ${tally.map(([id, n], i) => {
+        const voters = Object.keys(v.votes).filter(voter => v.votes[voter] === id);
+        return `<li style="--i:${i};--w:${n / most * 100}%"><div class="vhead">${av(id, 'sm')}<span>${esc(nameOf(id))}${imps.includes(id) ? '<em class="liar">imposter</em>' : ''}</span><b>${n}</b></div>
+          ${voters.length ? `<div class="voters">${voters.map(voter => `<span class="vchip ${imps.includes(id) ? 'right' : ''}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div>` : ''}</li>`;
+      }).join('')}
+    </ul>${none.length ? `<p class="hint">Didn't vote: ${listNames(none)}</p>` : ''}</section>`;
+}
+
+function scoresStep(v, isHost) {
+  return `<h2 class="screentitle">Scores</h2>${scoreboard(v, v.result.gains, isHost)}${readyCard(v, isHost)}`;
+}
+
+// Ready check between rounds. Only connected players from this round are waited on; anyone who
+// joined mid-round or dropped out is shown but never blocks, and the host can always start.
+function readyCard(v, isHost) {
+  const need = v.needReady;
+  const ready = need.filter(id => v.ready.includes(id));
+  const waiting = need.filter(id => !v.ready.includes(id));
+  const extras = v.players.filter(p => p.connected && !need.includes(p.id));
+  const iAmReady = v.ready.includes(v.me);
+  return `<section class="panel readycard">
+    <div class="faces">${need.map(id => `<span class="rf ${v.ready.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
+    <p>${ready.length} of ${need.length} ready${waiting.length && waiting.length <= 3 ? ` · waiting on ${listNames(waiting)}` : ''}</p>
+    ${extras.length ? `<p class="hint">${listNames(extras.map(p => p.id))} ${extras.length > 1 ? 'join' : 'joins'} next round.</p>` : ''}
+    ${iAmReady ? `<button disabled>${icon('check')} Ready</button>`
+      : `<button class="go" data-a="ready">${!v.inRound ? 'Deal me in' : v.last ? 'Show final scores' : 'Ready'}</button>`}
+    ${isHost ? `<button class="ghost" data-a="next">${v.last ? 'Final scores now' : 'Start next round now'}</button>
+      ${v.last ? '' : `<button class="text" data-a="end">End the game here</button>`}` : ''}
+  </section>`;
+}
+
+// Group matching streaks so four people on a 2-round streak is one line, not four.
+function streakCard(streaks) {
+  if (!streaks || !streaks.length) return '';
+  const groups = {};
+  for (const st of streaks) (groups[(st.liar ? 'L' : 'C') + st.n] ||= []).push(st);
+  return `<section class="panel streaks">${Object.values(groups).sort((a, b) => b[0].n - a[0].n).map(g => {
+    const ids = g.map(st => st.id), { n, liar } = g[0];
+    return `<p>${icon(liar ? 'spark' : 'flame', liar ? 'liar' : 'hot')}<span>${listNames(ids)} ${liar ? `got away ${n} times in a row` : `caught the imposter ${n} rounds running`}.</span></p>`;
+  }).join('')}</section>`;
+}
+
+function scoreboard(v, gains = {}, isHost = false) {
+  const ps = [...v.players].sort((a, b) => b.score - a.score);
+  return `<ol class="scores">
+    ${ps.map((p, i) => `<li class="${p.connected ? '' : 'off'}" style="--i:${i}"><span class="rank">${i + 1}</span>${av(p.id, 'md')}<span class="nm">${esc(p.name)}${badge(p.id)}</span>
+      ${gains[p.id] ? `<span class="gain">+${gains[p.id]}</span>` : ''}<b>${p.score}</b>${isHost && p.id !== v.me && !p.connected ? `<button class="x" data-a="kick" data-id="${esc(p.id)}" aria-label="Remove">${icon('x')}</button>` : ''}</li>`).join('')}</ol>`;
+}
+
+function spectator(v, isHost) {
+  const between = v.phase === 'result' && (v.step || 0) >= 2;
+  return `<section class="spectate">
+      <h2 class="screentitle">${between ? `You're in next round` : `Round ${v.round} is on`}</h2>
+      <p>${between ? 'Tap ready and you’ll be dealt in.' : 'You’ll be dealt in next round. React while you wait.'}</p></section>
+    ${between ? readyCard(v, isHost) : ''}${scoreboard(v)}`;
+}
+
+function gameOver(v, isHost) {
+  const ranked = [...v.players].sort((a, b) => b.score - a.score);
+  const pod = [[ranked[1], 2, 'p2'], [ranked[0], 1, 'p1'], [ranked[2], 3, 'p3']].filter(x => x[0]);
+  return `
+    <div class="flash"><div><small>Game over</small>${icon('trophy', 'huge')}</div></div>
+    <h2 class="screentitle">Final scores</h2>
+    <div class="podium">${pod.map(([p, n, c]) => `<div class="pcol ${c}"><div class="pav">${n === 1 ? icon('crown', 'crown') : ''}${av(p.id, n === 1 ? 'xl' : 'lg')}</div>
+      <div class="pname">${esc(p.name)}</div><div class="pblock"><b>${n}</b><span>${p.score} pts</span></div></div>`).join('')}</div>
+    ${v.titles.length ? `<section class="panel awards"><h2>Awards</h2>${v.titles.map((t, i) => `<div class="award" style="--i:${i}">${av(t.id, 'md')}<div><b>${esc(t.title)}</b><span>${esc(nameOf(t.id))} · ${esc(t.detail)}</span></div></div>`).join('')}</section>` : ''}
+    ${v.shame.length ? `<section class="panel shame"><h2>Hall of Shame</h2>${v.shame.map((x, i) => `<div class="shamerow" style="--i:${i}">${av(x.id, 'sm')}<p>${verdictHtml(x.n, x.crew, x.id, x.q)}</p></div>`).join('')}</section>` : ''}
+    ${scoreboard(v)}
+    <div class="dock"><button class="go" data-a="shareCard">${icon('share')} Share results</button>
+    ${isHost ? `<button class="ghost" data-a="again">Play again</button>` : ''}</div>`;
+}

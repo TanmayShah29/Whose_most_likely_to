@@ -2,9 +2,7 @@
 // End-of-game share card (1080x1350 image) and confetti, both drawn in the game's palette.
 const PAL = { ink: '#001219', navy: '#005f73', teal: '#0a9396', mint: '#94d2bd', cream: '#e9d8a6', paper: '#f6ecd0',
   amber: '#ee9b00', orange: '#ca6702', rust: '#bb3e03', red: '#ae2012', wine: '#9b2226' };
-const AV_COLORS = [PAL.navy, PAL.teal, PAL.amber, PAL.orange, PAL.rust, PAL.red, PAL.wine];
 
-function colorFor(id) { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0; return AV_COLORS[Math.abs(h) % AV_COLORS.length]; }
 
 function loadImg(src) {
   return new Promise(res => { if (!src) return res(null); const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
@@ -20,13 +18,9 @@ function card(x, X, Y, W, H) {
 
 async function drawAvatar(x, id, name, photo, cx, cy, r) {
   x.save(); x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.closePath();
-  const img = await loadImg(photo);
+  // a photo if they added one, otherwise the same illustrated character the game shows
+  const img = (validPhoto(photo) && await loadImg(photo)) || await loadImg(svgUrl(characterSvg(id)));
   if (img) { x.clip(); x.drawImage(img, cx - r, cy - r, r * 2, r * 2); }
-  else {
-    x.fillStyle = colorFor(id); x.fill();
-    x.fillStyle = '#fff'; x.font = `800 ${r}px ui-rounded, -apple-system, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText((name[0] || '?').toUpperCase(), cx, cy + r * 0.05);
-  }
   x.restore();
   x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.lineWidth = 7; x.strokeStyle = PAL.ink; x.stroke();
 }
@@ -43,6 +37,8 @@ function wrap(x, text, X, Y, maxW, lineH, maxLines) {
   x.fillText(line, X, Y + n * lineH);
 }
 
+const svgUrl = svg => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.includes('xmlns') ? svg : svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
+
 function fitText(x, text, maxW, size, weight = 800) {
   do { x.font = `${weight} ${size}px ui-rounded, -apple-system, sans-serif`; size -= 2; } while (x.measureText(text).width > maxW && size > 18);
 }
@@ -57,8 +53,13 @@ async function makeShareCard(v, photos, url) {
     x.fillStyle = g; x.fillRect(0, 0, W, H);
   }
   x.textAlign = 'center'; x.textBaseline = 'alphabetic';
-  x.fillStyle = PAL.navy; x.font = '900 92px ui-rounded, -apple-system, sans-serif'; x.fillText("Who's Most", W / 2, 190);
-  x.fillStyle = PAL.rust; x.fillText('Likely To', W / 2, 286);
+  const hand = await loadImg(svgUrl(HAND.replace('class="hand" ', 'width="248" height="200" ')));
+  if (hand) x.drawImage(hand, 90, 96, 248, 200);
+  const F = '"Bricolage Grotesque", ui-rounded, -apple-system, sans-serif';
+  x.textAlign = 'left';
+  x.fillStyle = PAL.navy; x.font = `800 92px ${F}`; x.fillText("Who’s Most", 370, 190);
+  x.fillStyle = PAL.rust; x.fillText('Likely To', 370, 282);
+  x.textAlign = 'center';
   x.fillStyle = PAL.ink; x.font = '700 34px ui-rounded, -apple-system, sans-serif';
   x.fillText(`Final results · ${v.round} round${v.round === 1 ? '' : 's'}`, W / 2, 346);
 
