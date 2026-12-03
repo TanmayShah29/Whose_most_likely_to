@@ -201,13 +201,13 @@ function hostHandle(pid, msg) {
       if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
       break;
     case 'ready':
-      if (G.phase === 'result' && (G.resultStep || 0) >= 2 && p) G.ready[pid] = true;
+      if (G.phase === 'result' && (G.resultStep || 0) >= 1 && p) G.ready[pid] = true;
       break;
     case 'next':
       if (isHost && G.phase === 'result') advance();
       break;
     case 'resultNext':
-      if (isHost && G.phase === 'result' && (G.resultStep || 0) < 2) G.resultStep = (G.resultStep || 0) + 1;
+      if (isHost && G.phase === 'result' && (G.resultStep || 0) < 1) G.resultStep = 1;
       break;
     case 'end':
       if (isHost && G.phase === 'result') { G.titles = computeTitles(); G.phase = 'gameover'; }
@@ -415,7 +415,7 @@ function checkProgress() {
     // Only connected players who played this round need to be ready. People who joined mid-round
     // or dropped out can't hold the game up; the host can also start at any time.
     const need = activeRoundPlayers();
-    if ((G.resultStep || 0) >= 2 && connectedPlayers().length >= MIN_PLAYERS && need.length && need.every(id => G.ready[id])) advance();
+    if ((G.resultStep || 0) >= 1 && connectedPlayers().length >= MIN_PLAYERS && need.length && need.every(id => G.ready[id])) advance();
   }
 }
 

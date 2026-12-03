@@ -118,24 +118,82 @@ async function makeShareCard(v, photos, url) {
   return new Promise(res => c.toBlob(res, 'image/png'));
 }
 
-function confetti() {
-  const c = document.createElement('canvas');
-  c.className = 'confetti'; c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
-  document.body.appendChild(c);
-  const x = c.getContext('2d'); x.scale(devicePixelRatio, devicePixelRatio);
-  const cols = [PAL.navy, PAL.teal, PAL.mint, PAL.amber, PAL.orange, PAL.rust, PAL.red];
-  const bits = Array.from({ length: 150 }, () => ({
-    x: innerWidth / 2 + (Math.random() - 0.5) * 80, y: innerHeight * 0.35,
-    vx: (Math.random() - 0.5) * 15, vy: -Math.random() * 15 - 4, r: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.4,
-    w: 6 + Math.random() * 6, h: 10 + Math.random() * 8, col: cols[Math.floor(Math.random() * cols.length)] }));
-  const t0 = performance.now();
-  (function frame(t) {
-    x.clearRect(0, 0, innerWidth, innerHeight);
-    for (const b of bits) {
-      b.vy += 0.35; b.vx *= 0.99; b.x += b.vx; b.y += b.vy; b.r += b.vr;
-      x.save(); x.translate(b.x, b.y); x.rotate(b.r); x.fillStyle = b.col;
-      x.fillRect(-b.w / 2, -b.h / 2, b.w, b.h * Math.abs(Math.cos(b.r * 2))); x.restore();
+// Confetti: two cannons from the bottom corners, paper that flutters and floats down.
+// One canvas is reused, there's no per-piece save/restore, the pixel ratio is capped at 2,
+// motion is scaled by frame time (same speed at 60 or 120 Hz), and it stops itself when done.
+const confetti = (() => {
+  const COLORS = [PAL.amber, PAL.teal, PAL.mint, PAL.rust, PAL.cream, PAL.navy, '#ffd166', '#f6ecd0'];
+  let canvas = null, ctx = null, parts = [], raf = 0, last = 0, dpr = 1;
+
+  function setup() {
+    if (!canvas) {
+      canvas = document.createElement('canvas'); canvas.className = 'confetti';
+      document.body.appendChild(canvas); ctx = canvas.getContext('2d');
     }
-    if (t - t0 < 3300) requestAnimationFrame(frame); else c.remove();
-  })(t0);
-}
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(innerWidth * dpr); canvas.height = Math.round(innerHeight * dpr);
+    canvas.style.display = 'block';
+  }
+
+  function burst(x, y, angle, spread, n, power) {
+    for (let i = 0; i < n; i++) {
+      const a = angle + (Math.random() - 0.5) * spread, speed = power * (0.5 + Math.random() * 0.65), k = Math.random();
+      const kind = k < 0.18 ? 'dot' : k < 0.38 ? 'ribbon' : 'paper';
+      parts.push({
+        x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+        rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.3,
+        tilt: Math.random() * 6.28, vt: 0.07 + Math.random() * 0.12,
+        w: kind === 'dot' ? 6 : kind === 'ribbon' ? 4 : 8 + Math.random() * 5,
+        h: kind === 'dot' ? 6 : kind === 'ribbon' ? 16 + Math.random() * 10 : 5 + Math.random() * 4,
+        dot: kind === 'dot', color: COLORS[(Math.random() * COLORS.length) | 0],
+        life: 0, max: 160 + Math.random() * 100,
+      });
+    }
+  }
+
+  function frame(t) {
+    const dt = Math.min(2.5, (t - last) / 16.67 || 1); last = t;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const H = innerHeight, drag = Math.pow(0.984, dt);
+    let alive = 0;
+    for (const p of parts) {
+      p.life += dt;
+      if (p.life > p.max || p.y > H + 40) continue;
+      alive++;
+      p.vx *= drag;
+      p.vy = Math.min(4.2, p.vy * drag + 0.24 * dt);        // terminal speed: paper floats, it doesn't fall
+      p.tilt += p.vt * dt; p.rot += p.vr * dt;
+      p.x += (p.vx + Math.sin(p.tilt) * 0.9) * dt;            // sideways drift as it flutters
+      p.y += p.vy * dt;
+      const end = p.max * 0.72;
+      ctx.globalAlpha = p.life > end ? 1 - (p.life - end) / (p.max - end) : 1;
+      ctx.fillStyle = p.color;
+      const c = Math.cos(p.rot), s = Math.sin(p.rot), flip = p.dot ? 1 : Math.cos(p.tilt);
+      ctx.setTransform(c * dpr, s * dpr, -s * flip * dpr, c * flip * dpr, p.x * dpr, p.y * dpr);
+      if (p.dot) { ctx.beginPath(); ctx.arc(0, 0, p.w / 2, 0, 6.2832); ctx.fill(); }
+      else ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+    }
+    if (alive) raf = requestAnimationFrame(frame); else stop();
+  }
+
+  function stop() {
+    cancelAnimationFrame(raf); raf = 0; parts = [];
+    if (canvas) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); canvas.style.display = 'none'; }
+  }
+  function run() { if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+
+  return function fire() {
+    if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    setup();
+    const W = innerWidth, H = innerHeight, power = Math.min(25, 13 + H / 70);
+    burst(-8, H * 0.82, -Math.PI / 3, 0.75, 65, power);            // bottom-left, aiming up and in
+    burst(W + 8, H * 0.82, -Math.PI * 2 / 3, 0.75, 65, power);     // bottom-right
+    run();
+    setTimeout(() => {                                                // a smaller second pop
+      if (!raf) return;
+      burst(-8, H * 0.88, -Math.PI / 2.6, 0.6, 28, power * 0.85);
+      burst(W + 8, H * 0.88, -Math.PI + Math.PI / 2.6, 0.6, 28, power * 0.85);
+    }, 260);
+  };
+})();

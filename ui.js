@@ -189,7 +189,7 @@ function renderGame() {
   const fresh = key !== lastKey;
   lastKey = key;
   let tone = SCREEN_TONE[v.phase] || 'cream';
-  if (v.phase === 'result') tone = step === 0 ? (v.result.caughtId ? 'teal' : 'wine') : step === 1 ? 'cream' : 'navy';
+  if (v.phase === 'result') tone = step === 0 ? (v.result.caughtId ? 'teal' : 'wine') : 'cream';
   if (!v.inRound && !['lobby', 'gameover'].includes(v.phase)) tone = 'navy';
   setScreen(v.phase, tone);
   const roundLabel = v.round && !['lobby', 'gameover'].includes(v.phase) ? `Round ${v.round}/${v.rounds}` : `Room ${esc(v.code)}`;
@@ -404,7 +404,7 @@ function tallyScreen(v) {
   const rows = v.roundPlayers.map(id => {
     const voters = v.voteOrder.filter(voter => v.votes[voter] === id);
     return `<li class="${id === v.outId ? 'out' : ''}">${av(id, 'md')}<span>${esc(nameOf(id))}</span>
-      <div class="voters">${voters.map(voter => `<span class="vchip flipin" style="--d:${pos[voter]}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div></li>`;
+      <div class="voters">${voters.map(voter => `<span class="tchip flipin" style="--d:${pos[voter]}">${av(voter, 'sm')}</span>`).join('')}</div></li>`;
   }).join('');
   return `
     <h2 class="screentitle">The votes</h2>
@@ -414,13 +414,12 @@ function tallyScreen(v) {
     </div>`;
 }
 
-// Results come in three host-paced steps: the verdict, the receipts, the scores.
+// Results come in two host-paced steps: the verdict, then the receipts with the ready check.
 function resultScreen(v, isHost) {
   const step = v.step || 0;
   const nextBtn = label => isHost ? `<div class="dock"><button class="go" data-a="resultNext">${label}${icon('arrow')}</button></div>` : `<p class="waiting">The host will move on</p>`;
   if (step === 0) return verdictStep(v) + nextBtn('See the votes');
-  if (step === 1) return receiptsStep(v) + nextBtn('Scores');
-  return scoresStep(v, isHost);
+  return receiptsStep(v) + readyCard(v, isHost);
 }
 
 function verdictStep(v) {
@@ -463,9 +462,6 @@ function receiptsStep(v) {
     </ul>${none.length ? `<p class="hint">Didn't vote: ${listNames(none)}</p>` : ''}</section>`;
 }
 
-function scoresStep(v, isHost) {
-  return `<h2 class="screentitle">Scores</h2>${scoreboard(v, v.result.gains, isHost)}${readyCard(v, isHost)}`;
-}
 
 // Ready check between rounds. Only connected players from this round are waited on; anyone who
 // joined mid-round or dropped out is shown but never blocks, and the host can always start.
@@ -505,7 +501,7 @@ function scoreboard(v, gains = {}, isHost = false) {
 }
 
 function spectator(v, isHost) {
-  const between = v.phase === 'result' && (v.step || 0) >= 2;
+  const between = v.phase === 'result' && (v.step || 0) >= 1;
   return `<section class="spectate">
       <h2 class="screentitle">${between ? `You're in next round` : `Round ${v.round} is on`}</h2>
       <p>${between ? 'Tap ready and you’ll be dealt in.' : 'You’ll be dealt in next round. React while you wait.'}</p></section>
