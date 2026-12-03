@@ -82,7 +82,7 @@ function clientNet(code, onMsg, onReady, onFail) {
 // ======================================================================
 // Host: game engine
 // ======================================================================
-const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, packs: ['personal', 'spicy', 'marvel', 'classic'], custom: [] };
+const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, packs: ['personal', 'spicy', 'wanted', 'marvel', 'classic'], custom: [] };
 
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
@@ -252,7 +252,7 @@ function removePlayer(pid) {
 function applySettings(s) {
   if (!s || typeof s !== 'object') return;
   const st = G.settings;
-  if ([3, 5, 8, 10].includes(s.rounds)) st.rounds = s.rounds;
+  if ([3, 5, 8, 10, 15, 20, 25].includes(s.rounds)) st.rounds = s.rounds;
   if ([1, 2].includes(s.imposters)) st.imposters = s.imposters;
   if (Array.isArray(s.packs)) st.packs = [...new Set(s.packs.filter(isPackKey))].slice(0, 10);
 }
@@ -261,16 +261,30 @@ function deckSize() {
   return G.settings.packs.reduce((n, k) => n + (PACKS[k] ? PACKS[k].pairs.length : 0), 0) + G.settings.custom.length;
 }
 
+// Questions this phone has already hosted, across games, so the group doesn't see repeats.
+// Keyed by the question text (stable even when packs are edited). Capped so storage stays small.
+const SEEN_KEY = 'wmlt-seen-questions';
+function seenSet() { try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]')); } catch { return new Set(); } }
+function markSeen(q) {
+  const s = [...seenSet().add(q)].slice(-4000);
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(s)); } catch { /* storage full: repeats are possible */ }
+}
+
 function drawPair() {
-  const sig = G.settings.packs.join(',') + '|' + G.settings.custom.length;
-  if (sig !== G.deckSig || !G.deck.length) {
-    const keys = [];
-    for (const k of G.settings.packs) if (PACKS[k]) PACKS[k].pairs.forEach((_, i) => keys.push(k + ':' + i));
-    G.settings.custom.forEach((_, i) => keys.push('custom:' + i));
-    G.deck = shuffle(keys); G.deckSig = sig;
+  const pool = [];
+  for (const k of G.settings.packs) if (PACKS[k]) pool.push(...PACKS[k].pairs);
+  pool.push(...G.settings.custom);
+  const seen = seenSet();
+  let fresh = pool.filter(p => !seen.has(p[0]));
+  if (!fresh.length) {
+    // every question in these packs has been played: start these packs over
+    const reset = new Set(pool.map(p => p[0]));
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify([...seen].filter(q => !reset.has(q)))); } catch { /* ignore */ }
+    fresh = pool;
   }
-  const [k, i] = G.deck.pop().split(':');
-  return k === 'custom' ? G.settings.custom[+i] : PACKS[k].pairs[+i];
+  const pair = fresh[Math.floor(Math.random() * fresh.length)];
+  markSeen(pair[0]);
+  return pair;
 }
 
 function allQuestions() {

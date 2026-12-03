@@ -328,7 +328,7 @@ function settingsCard(v) {
   const st = v.settings;
   const n = v.players.filter(p => p.connected).length;
   return `<section class="panel settings"><h2>Settings</h2>
-    <div class="field"><span>Rounds</span>${seg('rounds', st.rounds, [3, 5, 8, 10])}</div>
+    <div class="field col"><span>Rounds</span>${seg('rounds', st.rounds, [3, 5, 8, 10, 15, 20, 25])}</div>
     <div class="field"><span>Imposters</span>${seg('imposters', st.imposters, [1, 2])}</div>
     ${st.imposters === 2 && n < 7 ? `<p class="hint">Two imposters kicks in at 7 players.</p>` : ''}
     <div class="field col"><span>Questions</span>
