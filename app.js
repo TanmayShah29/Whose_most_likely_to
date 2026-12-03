@@ -151,6 +151,9 @@ function hostHandle(pid, msg) {
       if (validPhoto(msg.photo)) G.photos[pid] = msg.photo;
       sendPhotos();
       break;
+    case 'quit':
+      if (p && !isHost) { removePlayer(pid); toastAll(`${p.name} left the game`); }
+      break;
     case 'leave':
       if (!p || isHost) return;
       if (G.phase === 'lobby') removePlayer(pid); else p.connected = false;
@@ -198,7 +201,12 @@ function hostHandle(pid, msg) {
       if (G.phase === 'discuss' && isHost) toVote();
       break;
     case 'vote':
-      if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
+      if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) {
+        // tap to vote, tap again to take it back; with two imposters you get two votes (oldest drops off)
+        const mine = votesOf(G.votes[pid]);
+        const next = mine.includes(msg.target) ? mine.filter(t => t !== msg.target) : [...mine, msg.target].slice(-G.imposters.length);
+        if (next.length) G.votes[pid] = next; else delete G.votes[pid];
+      }
       break;
     case 'ready':
       if (G.phase === 'result' && (G.resultStep || 0) >= 1 && p) G.ready[pid] = true;
@@ -289,6 +297,12 @@ function startRound() {
     .sort((a, b) => (stat(a).imp - stat(b).imp) || ((stat(a).lastImp || 0) - (stat(b).lastImp || 0)))
     .slice(0, count);
   for (const id of G.imposters) { stat(id).imp++; stat(id).lastImp = G.round; }
+  // Each imposter gets their own odd question, so two imposters can't spot each other by matching answers.
+  G.prompt.imps = { [G.imposters[0]]: G.prompt.imp };
+  if (G.imposters[1]) {
+    const other = shuffle(allQuestions().filter(q => q !== pair[0] && q !== pair[1]))[0] || G.prompt.imp;
+    G.prompt.imps[G.imposters[1]] = fill(other);
+  }
   G.answers = {}; G.votes = {}; G.result = null; G.highlight = null; G.ready = {};
   G.phase = 'answer';
 }
@@ -300,26 +314,36 @@ function toDiscuss() {
   G.phase = 'discuss';
 }
 
+// Votes are stored as a list per player; games saved by older versions stored a single id.
+function votesOf(x) { return Array.isArray(x) ? x : x ? [x] : []; }
+function impQuestion(id) { return (G.prompt.imps && G.prompt.imps[id]) || G.prompt.imp; }
+
 function toVote() {
   G.votes = {};
   G.phase = 'vote';
 }
 
 function resolveVote() {
+  const pairs = [];   // one [voter, target] per vote
+  for (const [voter, list] of Object.entries(G.votes)) for (const t of votesOf(list)) pairs.push([voter, t]);
   const tally = {};
-  for (const t of Object.values(G.votes)) tally[t] = (tally[t] || 0) + 1;
-  const max = Math.max(0, ...Object.values(tally));
-  const top = Object.keys(tally).filter(k => tally[k] === max);
-  const outId = max > 0 && top.length === 1 ? top[0] : null;   // a tie means nobody is voted out
+  for (const [, t] of pairs) tally[t] = (tally[t] || 0) + 1;
+  // As many players are voted out as there are imposters. A tie at the cut-off means those tied stay in.
+  const need = G.imposters.length;
+  const ranked = Object.entries(tally).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const cut = ranked[need - 1] ? ranked[need - 1][1] : 0;
+  const tiedPast = ranked[need] && ranked[need][1] === cut;
+  const outIds = ranked.slice(0, need).filter(([, n]) => !tiedPast || n > cut).map(([id]) => id);
+  const caughtIds = outIds.filter(id => G.imposters.includes(id));
   const gains = {};
   const gain = (id, n) => { if (player(id)) { player(id).score += n; gains[id] = (gains[id] || 0) + n; } };
-  for (const [voter, target] of Object.entries(G.votes)) {
+  for (const [voter, target] of pairs) {
     if (!G.imposters.includes(voter) && G.imposters.includes(target)) { gain(voter, 1); player(voter) && player(voter).stats.correctVotes++; }
   }
   for (const [id, n] of Object.entries(tally)) if (!G.imposters.includes(id) && player(id)) player(id).stats.accused += n;
-  G.result = { tally, outId, gains, caughtId: G.imposters.includes(outId) ? outId : null };
+  G.result = { tally, outIds, caughtIds, outId: outIds[0] || null, caughtId: caughtIds[0] || null, gains };
   // Votes flip in one at a time, then the verdict follows on its own.
-  G.voteOrder = shuffle(Object.keys(G.votes));
+  G.voteOrder = shuffle(pairs);
   G.tallyEnds = now() + tallyMs(G.voteOrder.length);
   G.phase = 'tally';
 }
@@ -341,15 +365,15 @@ function finishRound() {
   const gain = (id, n) => { if (player(id)) { player(id).score += n; r.gains[id] = (r.gains[id] || 0) + n; } };
   for (const id of G.imposters) {
     const p = player(id); if (!p) continue;
-    if (id === r.caughtId) p.stats.caught++;
+    if ((r.caughtIds || [r.caughtId]).includes(id)) p.stats.caught++;
     else { p.stats.escaped++; gain(id, 3); }
   }
-  r.crewWin = !!r.caughtId && G.imposters.length === 1;
+  r.crewWin = (r.caughtIds || []).length === G.imposters.length;
   r.streaks = [];
   for (const id of G.roundPlayers) {
     const p = player(id); if (!p) continue;
-    if (G.imposters.includes(id)) p.stats.impStreak = id === r.caughtId ? 0 : (p.stats.impStreak || 0) + 1;
-    else p.stats.streak = G.imposters.includes(G.votes[id]) ? (p.stats.streak || 0) + 1 : 0;
+    if (G.imposters.includes(id)) p.stats.impStreak = (r.caughtIds || []).includes(id) ? 0 : (p.stats.impStreak || 0) + 1;
+    else p.stats.streak = votesOf(G.votes[id]).some(t => G.imposters.includes(t)) ? (p.stats.streak || 0) + 1 : 0;
     const n = G.imposters.includes(id) ? p.stats.impStreak : p.stats.streak;
     if (n >= 2) r.streaks.push({ id, n, liar: G.imposters.includes(id) });
   }
@@ -423,16 +447,16 @@ function viewFor(pid) {
     roundPlayers: G.roundPlayers, inRound };
   const ph = G.phase;
   if (ph !== 'lobby' && ph !== 'gameover') {
-    if (inRound) v.myQuestion = G.imposters.includes(pid) ? G.prompt.imp : G.prompt.real;
+    if (inRound) v.myQuestion = G.imposters.includes(pid) ? impQuestion(pid) : G.prompt.real;
     v.answered = Object.keys(G.answers);
     v.myAnswer = G.answers[pid] || null;
   }
   if (['discuss', 'vote', 'tally', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
-  if (ph === 'tally') { v.votes = G.votes; v.voteOrder = G.voteOrder; v.outId = G.result.outId; }
-  if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; }
+  if (ph === 'tally') { v.votes = G.votes; v.voteOrder = G.voteOrder; v.outIds = G.result.outIds || []; }
+  if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVotes = votesOf(G.votes[pid]); v.maxVotes = G.imposters.length; }
 
   if (ph === 'result') {
-    v.result = G.result; v.imposters = G.imposters; v.imposterQuestion = G.prompt.imp; v.votes = G.votes;
+    v.result = G.result; v.imposters = G.imposters; v.imposterQuestion = G.prompt.imp; v.imposterQuestions = Object.fromEntries(G.imposters.map(id => [id, impQuestion(id)])); v.votes = G.votes;
     v.highlight = G.highlight; v.ready = Object.keys(G.ready); v.last = lastRound();
     v.needReady = activeRoundPlayers();
     v.step = G.resultStep || 0;
@@ -618,7 +642,7 @@ app.addEventListener('click', async e => {
   const nameEl = document.getElementById('name');
   if (nameEl) { myName = nameEl.value.trim().slice(0, 16); localStorage.setItem('name', myName); }
   if ((a === 'host' || a === 'join') && !myName) { nameEl.focus(); nameEl.placeholder = 'Enter your name first'; nameEl.classList.add('shake'); setTimeout(() => nameEl.classList.remove('shake'), 500); return; }
-  if (a !== 'react' && a !== 'mute') Sound.play('tap');
+  if (!['react', 'mute', 'noop'].includes(a)) Sound.play('tap');
   const st = view && view.settings;
   switch (a) {
     case 'host': startHosting(false); break;
@@ -657,6 +681,16 @@ app.addEventListener('click', async e => {
     case 'skip': act({ t: 'skip' }); break;
     case 'ready': act({ t: 'ready' }); break;
     case 'next': act({ t: 'next' }); break;
+    case 'sheet': sheetOpen = true; render(); break;
+    case 'sheetClose': sheetOpen = false; render(); break;
+    case 'noop': break;
+    case 'quit':
+      if (!confirm('Leave this game? Your points will be lost.')) break;
+      act({ t: 'quit' });
+      localStorage.removeItem('wmlt-seat-' + link.code);
+      setTimeout(() => { sheetOpen = false; if (net) net.close(); net = null; role = null; view = null; link.joined = false; roomToJoin = '';
+        history.replaceState(null, '', location.pathname + (LOCAL ? '?local=1' : '')); render(); }, 150);
+      break;
     case 'resultNext': act({ t: 'resultNext' }); break;
     case 'end': if (confirm('End the game now and show the final results?')) act({ t: 'end' }); break;
     case 'again': act({ t: 'again' }); break;

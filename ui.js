@@ -189,12 +189,12 @@ function renderGame() {
   const fresh = key !== lastKey;
   lastKey = key;
   let tone = SCREEN_TONE[v.phase] || 'cream';
-  if (v.phase === 'result') tone = step === 0 ? (v.result.caughtId ? 'teal' : 'wine') : 'cream';
+  if (v.phase === 'result') tone = step === 0 ? (v.result.crewWin || (v.result.caughtIds || []).length ? 'teal' : 'wine') : 'cream';
   if (!v.inRound && !['lobby', 'gameover'].includes(v.phase)) tone = 'navy';
   setScreen(v.phase, tone);
-  const roundLabel = v.round && !['lobby', 'gameover'].includes(v.phase) ? `Round ${v.round}/${v.rounds}` : `Room ${esc(v.code)}`;
+  const roundLabel = v.round && !['lobby', 'gameover'].includes(v.phase) ? `Round ${v.round}/${v.rounds} · ${esc(v.code)}` : `Room ${esc(v.code)}`;
   const header = `<header class="top">
-      <span class="roomtag">${roundLabel}</span>
+      <button class="roomtag" data-a="sheet" aria-label="Room code and options">${roundLabel}</button>
       <button class="iconbtn" data-a="mute" aria-label="${Sound.muted ? 'Turn sound on' : 'Mute'}">${icon(Sound.muted ? 'mute' : 'sound')}</button>
       <span class="me">${esc(nameOf(v.me))}${av(v.me, 'sm')}</span></header>`;
   let body;
@@ -205,12 +205,32 @@ function renderGame() {
   const reacts = ['discuss', 'vote', 'tally', 'result', 'gameover'].includes(v.phase) || (!v.inRound && v.phase !== 'lobby')
     ? `<nav class="reactbar">${REACTIONS.map(e => `<button data-a="react" data-e="${e}" aria-label="React ${e}">${e}</button>`).join('')}</nav>` : '';
   app.className = (fresh && !REDUCED ? 'enter ' : '') + 'ph-' + v.phase + (v.phase === 'result' ? ' step-' + step : '');
-  app.innerHTML = header + body + reacts;
+  app.innerHTML = header + body + reacts + (sheetOpen ? inviteSheet(v, isHost) : '');
   if (fresh) phaseSounds(v, step);
   for (const p of v.players) seenPlayers.add(p.id);
   justPicked = null;
-  const qr = document.getElementById('qr');
-  if (qr && window.qrcode) { const q = qrcode(0, 'M'); q.addData(joinUrl(v.code)); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
+  if (window.qrcode) app.querySelectorAll('.qr').forEach(el => { const q = qrcode(0, 'M'); q.addData(joinUrl(v.code)); q.make(); el.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); });
+  if (fresh && v.phase === 'answer' && v.round === 1) soundHint();
+}
+
+// The room code stays one tap away during the game (late joiners), plus leaving for players.
+let sheetOpen = false;
+function inviteSheet(v, isHost) {
+  return `<div class="sheet-bg" data-a="sheetClose"><div class="sheet" data-a="noop" role="dialog" aria-label="Room ${esc(v.code)}">
+    <div class="qr"></div>
+    <div class="code">${esc(v.code)}</div>
+    <p class="hint center">Late? Scan this or enter the code. You'll be dealt in next round.</p>
+    <button class="go" data-a="share">${icon('share')} Share invite link</button>
+    ${isHost ? '' : `<button class="text" data-a="quit">Leave the game</button>`}
+    <button class="ghost" data-a="sheetClose">Close</button>
+  </div></div>`;
+}
+
+// iPhones mute web audio when the ring/silent switch is on; say so once.
+function soundHint() {
+  if (localStorage.getItem('soundHint') || Sound.muted || !/iPhone|iPad|iPod/.test(navigator.userAgent)) return;
+  localStorage.setItem('soundHint', '1');
+  toast('No sound? Flip your iPhone’s silent switch off.', 4000);
 }
 
 function phaseSounds(v, step) {
@@ -338,7 +358,8 @@ function jokesCard(v, isHost) {
 // Round screens
 // ---------------------------------------------------------------------------
 function pickGrid(ids, selected, action) {
-  return `<div class="grid">${ids.map((id, i) => `<button class="tile ${id === selected ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}${badge(id)}</span>${id === selected ? `<i class="tick">${icon('check')}</i>` : ''}</button>`).join('')}</div>`;
+  const on = id => Array.isArray(selected) ? selected.includes(id) : id === selected;
+  return `<div class="grid">${ids.map((id, i) => `<button class="tile ${on(id) ? 'on' : ''}${id === justPicked ? ' pop' : ''}" style="--i:${i}" data-a="${action}" data-id="${esc(id)}">${av(id, 'lg')}<span>${esc(nameOf(id))}${badge(id)}</span>${on(id) ? `<i class="tick">${icon('check')}</i>` : ''}</button>`).join('')}</div>`;
 }
 
 function waitingFor(v, doneIds, isHost) {
@@ -376,8 +397,9 @@ function voteScreen(v, isHost) {
   const done = v.voted.filter(id => v.roundPlayers.includes(id)).length;
   const all = done >= v.roundPlayers.length;
   return `
-    <div class="qcard flat"><h2 class="question">Who got a different question?</h2><p class="realq">${mlt(v.realQuestion)}</p></div>
-    ${pickGrid(v.roundPlayers.filter(id => id !== v.me), v.myVote, 'vote')}
+    <div class="qcard flat"><h2 class="question">${v.maxVotes > 1 ? 'Two of you got a different question.' : 'Who got a different question?'}</h2>
+      ${v.maxVotes > 1 ? `<p class="realq"><b>Vote for two.</b> ${v.myVotes.length}/2 picked.</p>` : ''}<p class="realq">${mlt(v.realQuestion)}</p></div>
+    ${pickGrid(v.roundPlayers.filter(id => id !== v.me), v.myVotes, 'vote')}
     <div class="votestatus">
       <div class="faces">${v.roundPlayers.map(id => `<span class="rf ${v.voted.includes(id) ? 'ok' : ''}">${av(id, 'sm')}</span>`).join('')}</div>
       <span>${all ? 'Everyone has voted' : `${done} of ${v.roundPlayers.length} voted`}</span>
@@ -389,18 +411,17 @@ function voteScreen(v, isHost) {
 // Blind reveal: each vote flips in one at a time, then the most-voted player is called out.
 function tallyScreen(v) {
   const n = v.voteOrder.length;
-  const pos = {}; v.voteOrder.forEach((voter, i) => { pos[voter] = i; });
   const end = 1.0 + n * 0.6;
   const rows = v.roundPlayers.map(id => {
-    const voters = v.voteOrder.filter(voter => v.votes[voter] === id);
-    return `<li class="${id === v.outId ? 'out' : ''}">${av(id, 'md')}<span>${esc(nameOf(id))}</span>
-      <div class="voters">${voters.map(voter => `<span class="tchip flipin" style="--d:${pos[voter]}">${av(voter, 'sm')}</span>`).join('')}</div></li>`;
+    const chips = v.voteOrder.map(([voter, target], i) => target === id ? `<span class="vchip flipin" style="--d:${i}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>` : '').join('');
+    return `<li class="${v.outIds.includes(id) ? 'out' : ''}"><div class="trow-head">${av(id, 'md')}<span>${esc(nameOf(id))}</span></div>
+      <div class="voters">${chips}</div></li>`;
   }).join('');
   return `
     <h2 class="screentitle">The votes</h2>
     <ul class="tally" style="--end:${end}s">${rows}</ul>
     <div class="outcard" style="--end:${end}s">
-      ${v.outId ? `${av(v.outId, 'lg')}<div><p class="eyebrow">Most votes</p><h2>${esc(nameOf(v.outId))}</h2></div>` : `<div><p class="eyebrow">It's a tie</p><h2>Nobody's out</h2></div>`}
+      ${v.outIds.length ? `<span class="faces">${v.outIds.map(id => av(id, 'lg')).join('')}</span><div><p class="eyebrow">Most votes</p><h2>${listNames(v.outIds)}</h2></div>` : `<div><p class="eyebrow">It's a tie</p><h2>Nobody's out</h2></div>`}
     </div>`;
 }
 
@@ -414,12 +435,16 @@ function resultScreen(v, isHost) {
 
 function verdictStep(v) {
   const r = v.result, imps = v.imposters;
-  const caught = !!r.caughtId;
-  const word = caught ? 'Caught.' : 'Got away.';
-  let line;
-  if (caught) line = `${esc(nameOf(r.caughtId))} had a different question.`;
-  else line = `${listNames(imps)} had a different question${r.outId ? `. You voted out ${esc(nameOf(r.outId))}.` : '. The vote was a tie.'}`;
-  if (caught && imps.length > 1) line += ` ${esc(nameOf(imps.find(id => id !== r.caughtId)))} was also lying, and got away.`;
+  const caughtIds = r.caughtIds || (r.caughtId ? [r.caughtId] : []);
+  const outIds = r.outIds || (r.outId ? [r.outId] : []);
+  const all = caughtIds.length === imps.length, some = caughtIds.length > 0;
+  const word = all ? 'Caught.' : some ? 'Half caught.' : 'Got away.';
+  const escaped = imps.filter(id => !caughtIds.includes(id));
+  const wrong = outIds.filter(id => !imps.includes(id));
+  let line = `${listNames(imps)} had ${imps.length > 1 ? 'different questions' : 'a different question'}.`;
+  if (escaped.length && some) line += ` ${listNames(escaped)} got away.`;
+  if (wrong.length) line += ` You voted out ${listNames(wrong)} instead.`;
+  if (!outIds.length) line += ' The vote was a tie.';
   return `
     <div class="flash suspense"><div>The imposter was</div></div>
     <section class="verdict">
@@ -428,11 +453,11 @@ function verdictStep(v) {
       <p class="line">${line}</p>
       ${imps.map(id => {
         // who the imposter pointed the finger at: usually the most telling detail of the round
-        const target = v.votes[id];
-        return `<div class="theyvoted">${av(id, 'sm')}<span>${esc(nameOf(id))} ${target ? 'voted for' : 'didn’t vote'}</span>${target ? `${icon('arrow')}${av(target, 'sm')}<b>${esc(nameOf(target))}</b>` : ''}</div>`;
+        const targets = votesOf(v.votes[id]);
+        return `<div class="theyvoted">${av(id, 'sm')}<span>${esc(nameOf(id))} ${targets.length ? 'voted for' : 'didn’t vote'}</span>${targets.length ? icon('arrow') + targets.map(t => `${av(t, 'sm')}<b>${esc(nameOf(t))}</b>`).join(' ') : ''}</div>`;
       }).join('')}
       <div class="qpair">
-        <div><p class="eyebrow">Their question</p>${mlt(v.imposterQuestion)}</div>
+        ${imps.map(id => `<div><p class="eyebrow">${imps.length > 1 ? `${esc(nameOf(id))}’s question` : 'Their question'}</p>${mlt((v.imposterQuestions || {})[id] || v.imposterQuestion)}</div>`).join('')}
         <div><p class="eyebrow">Everyone else</p>${mlt(v.realQuestion)}</div>
       </div>
     </section>`;
@@ -442,7 +467,7 @@ function receiptsStep(v) {
   const r = v.result, imps = v.imposters;
   const tally = v.roundPlayers.map(id => [id, r.tally[id] || 0]).sort((a, b) => b[1] - a[1]);
   const most = Math.max(1, ...tally.map(t => t[1]));
-  const none = v.roundPlayers.filter(id => !(id in v.votes));
+  const none = v.roundPlayers.filter(id => !votesOf(v.votes[id]).length);
   const h = v.highlight;
   return `
     <h2 class="screentitle">The receipts</h2>
@@ -450,11 +475,12 @@ function receiptsStep(v) {
     ${streakCard(r.streaks)}
     <section class="panel"><h2>Who voted for who</h2><ul class="votes">
       ${tally.map(([id, n], i) => {
-        const voters = Object.keys(v.votes).filter(voter => v.votes[voter] === id);
+        const voters = Object.keys(v.votes).filter(voter => votesOf(v.votes[voter]).includes(id));
         return `<li style="--i:${i};--w:${n / most * 100}%"><div class="vhead">${av(id, 'sm')}<span>${esc(nameOf(id))}${imps.includes(id) ? '<em class="liar">imposter</em>' : ''}</span><b>${n}</b></div>
           ${voters.length ? `<div class="voters">${voters.map(voter => `<span class="vchip ${imps.includes(id) ? 'right' : ''}">${av(voter, 'xs')}${esc(nameOf(voter))}</span>`).join('')}</div>` : ''}</li>`;
       }).join('')}
-    </ul>${none.length ? `<p class="hint">Didn't vote: ${listNames(none)}</p>` : ''}</section>`;
+    </ul>${none.length ? `<p class="hint">Didn't vote: ${listNames(none)}</p>` : ''}</section>
+    <section class="panel"><h2>Scores</h2>${scoreboard(v, r.gains)}</section>`;
 }
 
 
