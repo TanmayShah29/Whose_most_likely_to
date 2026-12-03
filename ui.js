@@ -436,6 +436,11 @@ function verdictStep(v) {
       <div class="imp">${imps.map(id => av(id, 'hero')).join('')}</div>
       <div class="stamp">${word}</div>
       <p class="line">${line}</p>
+      ${imps.map(id => {
+        // who the imposter pointed the finger at: usually the most telling detail of the round
+        const target = v.votes[id];
+        return `<div class="theyvoted">${av(id, 'sm')}<span>${esc(nameOf(id))} ${target ? 'voted for' : 'didn’t vote'}</span>${target ? `${icon('arrow')}${av(target, 'sm')}<b>${esc(nameOf(target))}</b>` : ''}</div>`;
+      }).join('')}
       <div class="qpair">
         <div><p class="eyebrow">Their question</p>${mlt(v.imposterQuestion)}</div>
         <div><p class="eyebrow">Everyone else</p>${mlt(v.realQuestion)}</div>

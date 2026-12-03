@@ -201,6 +201,9 @@ body:not([data-tone=cream]):not([data-tone=amber]) .av { border-color:var(--crea
 .verdict .imp { display:flex; justify-content:center; gap:10px; }
 .stamp { display:inline-block; font-size:76px; font-weight:800; line-height:1; margin:18px 0 10px; transform:rotate(-4deg); letter-spacing:-.04em; }
 .verdict .line { font-size:19px; max-width:24em; margin:0 auto; }
+.theyvoted { display:inline-flex; align-items:center; gap:8px; margin:14px auto 0; padding:6px 14px 6px 6px; border-radius:99px; background:rgba(0,18,25,.22); font-weight:600; }
+.theyvoted b { font-weight:800; }
+.theyvoted .ic { width:16px; height:16px; opacity:.8; }
 .qpair { display:grid; gap:10px; margin-top:22px; text-align:left; }
 .qpair > div { background:rgba(255,255,255,.1); border-radius:16px; padding:14px 16px; font-weight:600; }
 /* the imposter's question keeps a red tint so it reads as 'the odd one' at a glance */
@@ -318,7 +321,7 @@ li.new { animation:popIn .35s var(--ease) both; }
 /* verdict: suspense card, photo, stamp */
 .enter.step-0 .verdict .imp { animation:popIn .5s var(--ease) 1.5s both; }
 .enter.step-0 .stamp { animation:stampIn .45s cubic-bezier(.3,1.5,.5,1) 1.75s both; }
-.enter.step-0 .line, .enter.step-0 .qpair, .enter.step-0 .dock, .enter.step-0 .waiting { animation:rise .4s ease 2.1s both; }
+.enter.step-0 .line, .enter.step-0 .theyvoted, .enter.step-0 .qpair, .enter.step-0 .dock, .enter.step-0 .waiting { animation:rise .4s ease 2.1s both; }
 .enter.step-1 .vhead::after { animation:grow .6s ease both; transform-origin:left; animation-name:barGrow; animation-delay:calc(.2s + var(--i) * .08s); }
 @keyframes barGrow { from { width:0; } }
 
