@@ -362,20 +362,12 @@ function picksList(v, cur = null) {
     <span class="to">${v.answers[id] ? `${icon('arrow')}${av(v.answers[id], 'sm')}<b>${esc(nameOf(v.answers[id]))}</b>` : '<em>no pick</em>'}</span></li>`).join('')}</ul>`;
 }
 
-// Discussion: everyone sees every pick, grouped by who got picked, so the odd pick stands out.
+// Discussion: the question and every pick (each person, then who they picked), then the host starts the vote.
 function discussScreen(v, isHost) {
-  const groups = {};
-  for (const id of v.roundPlayers) if (v.answers[id]) (groups[v.answers[id]] ||= []).push(id);
-  const rows = Object.entries(groups).sort((a, b) => b[1].length - a[1].length);
-  const none = v.roundPlayers.filter(id => !v.answers[id]);
   return `
     <div class="flash"><div>Picks are in</div></div>
     <div class="qcard flat"><p class="eyebrow">The question was</p><h2 class="question">${mlt(v.realQuestion)}</h2></div>
-    <ul class="pickgroups">${rows.map(([target, by], i) => `<li style="--i:${i}">
-      <div class="pg-target">${av(target, 'lg')}<div><b>${esc(nameOf(target))}</b><span>${plural(by.length, 'pick')}</span></div></div>
-      <div class="pg-by">${by.map(id => `<span class="pg-chip">${av(id, 'xs')}${esc(nameOf(id))}</span>`).join('')}</div></li>`).join('')}
-    </ul>
-    ${none.length ? `<p class="hint">No pick: ${listNames(none)}</p>` : ''}
+    <section class="panel"><h2>Who picked who</h2>${picksList(v)}</section>
     <p class="discuss-hint">Whose pick doesn't fit? Argue it out.</p>
     ${isHost ? `<div class="dock"><button class="go" data-a="startVote">Start voting${icon('arrow')}</button></div>` : `<p class="waiting">The host starts the vote when you're done</p>`}`;
 }
