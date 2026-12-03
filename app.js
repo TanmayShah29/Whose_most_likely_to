@@ -82,12 +82,12 @@ function clientNet(code, onMsg, onReady, onFail) {
 // ======================================================================
 // Host: game engine
 // ======================================================================
-const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, explain: 'all', packs: ['personal', 'spicy', 'marvel', 'classic'], custom: [] };
+const DEFAULT_SETTINGS = { rounds: 5, imposters: 1, packs: ['personal', 'spicy', 'marvel', 'classic'], custom: [] };
 
 function newGame(code) {
   return { v: 2, code, hostId: myId, phase: 'lobby', settings: structuredClone(DEFAULT_SETTINGS),
     players: [], photos: {}, round: 0, deck: [], deckSig: '', prompt: null, imposters: [], roundPlayers: [],
-    answers: {}, votes: {}, order: [], spot: 0, result: null,
+    answers: {}, votes: {}, result: null,
     highlight: null, ready: {}, titles: null, shame: [], voteOrder: [], tallyEnds: 0 };
 }
 
@@ -194,8 +194,8 @@ function hostHandle(pid, msg) {
     case 'answer':
       if (G.phase === 'answer' && G.roundPlayers.includes(pid) && G.roundPlayers.includes(msg.target)) G.answers[pid] = msg.target;
       break;
-    case 'doneExplain':
-      if (G.phase === 'explain' && isHost) nextSpot();
+    case 'startVote':
+      if (G.phase === 'discuss' && isHost) toVote();
       break;
     case 'vote':
       if (G.phase === 'vote' && G.roundPlayers.includes(pid) && msg.target !== pid && G.roundPlayers.includes(msg.target)) G.votes[pid] = msg.target;
@@ -214,8 +214,8 @@ function hostHandle(pid, msg) {
       break;
     case 'skip':
       if (!isHost) return;
-      if (G.phase === 'answer') toExplain();
-      else if (G.phase === 'explain') nextSpot();
+      if (G.phase === 'answer') toDiscuss();
+      else if (G.phase === 'discuss') toVote();
       else if (G.phase === 'vote') resolveVote();
       break;
     case 'again':
@@ -230,10 +230,9 @@ function hostHandle(pid, msg) {
 function removePlayer(pid) {
   G.players = G.players.filter(x => x.id !== pid);
   delete G.photos[pid]; delete G.answers[pid]; delete G.votes[pid]; delete G.ready[pid];
-  G.order = G.order.filter(x => x !== pid);
   const wasImposter = G.imposters.includes(pid);
   G.roundPlayers = G.roundPlayers.filter(x => x !== pid);
-  const midRound = ['answer', 'explain', 'vote', 'tally'].includes(G.phase);
+  const midRound = ['answer', 'discuss', 'vote', 'tally'].includes(G.phase);
   if (midRound && (wasImposter || G.roundPlayers.length < MIN_PLAYERS)) {
     G.round--;
     if (connectedPlayers().length >= MIN_PLAYERS) startRound(); else G.phase = 'lobby';
@@ -247,7 +246,6 @@ function applySettings(s) {
   const st = G.settings;
   if ([3, 5, 8, 10].includes(s.rounds)) st.rounds = s.rounds;
   if ([1, 2].includes(s.imposters)) st.imposters = s.imposters;
-  if (['all', 'quick'].includes(s.explain)) st.explain = s.explain;
   if (Array.isArray(s.packs)) st.packs = [...new Set(s.packs.filter(isPackKey))].slice(0, 10);
 }
 
@@ -291,27 +289,15 @@ function startRound() {
     .sort((a, b) => (stat(a).imp - stat(b).imp) || ((stat(a).lastImp || 0) - (stat(b).lastImp || 0)))
     .slice(0, count);
   for (const id of G.imposters) { stat(id).imp++; stat(id).lastImp = G.round; }
-  G.answers = {}; G.votes = {}; G.order = []; G.spot = 0; G.result = null; G.highlight = null; G.ready = {};
+  G.answers = {}; G.votes = {}; G.result = null; G.highlight = null; G.ready = {};
   G.phase = 'answer';
 }
 
-function toExplain() {
+// After everyone picks: one open discussion with all picks on screen, then the host starts the vote.
+function toDiscuss() {
   for (const t of Object.values(G.answers)) if (player(t)) player(t).stats.picked++;
-  G.order = shuffle(activeRoundPlayers().filter(id => G.answers[id]));
-  if (G.settings.explain === 'quick' && G.order.length > 3) {
-    // the rarer your pick, the more suspicious it looks: those players explain
-    const picks = {};
-    for (const t of Object.values(G.answers)) picks[t] = (picks[t] || 0) + 1;
-    G.order = shuffle(G.order.sort((a, b) => picks[G.answers[a]] - picks[G.answers[b]]).slice(0, 3));
-  }
-  if (!G.order.length) return toVote();
-  G.spot = 0;
-  G.phase = 'explain';
-}
-
-function nextSpot() {
-  G.spot++;
-  if (G.spot >= G.order.length) return toVote();
+  if (!Object.keys(G.answers).length) return toVote();
+  G.phase = 'discuss';
 }
 
 function toVote() {
@@ -405,12 +391,12 @@ function resetToLobby() {
   for (const p of G.players) { p.score = 0; for (const k in p.stats) p.stats[k] = 0; }
   G.players = G.players.filter(p => p.connected);
   Object.assign(G, { phase: 'lobby', round: 0, prompt: null, imposters: [], roundPlayers: [], answers: {}, votes: {},
-    order: [], result: null, highlight: null, ready: {}, titles: null, shame: [] });
+    result: null, highlight: null, ready: {}, titles: null, shame: [] });
 }
 
 function checkProgress() {
   const active = activeRoundPlayers();
-  if (G.phase === 'answer' && active.length && active.every(id => id in G.answers)) toExplain();
+  if (G.phase === 'answer' && active.length && active.every(id => id in G.answers)) toDiscuss();
   if (G.phase === 'result') {
     // Only connected players who played this round need to be ready. People who joined mid-round
     // or dropped out can't hold the game up; the host can also start at any time.
@@ -441,9 +427,8 @@ function viewFor(pid) {
     v.answered = Object.keys(G.answers);
     v.myAnswer = G.answers[pid] || null;
   }
-  if (['explain', 'vote', 'tally', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
+  if (['discuss', 'vote', 'tally', 'result'].includes(ph)) { v.realQuestion = G.prompt.real; v.answers = G.answers; }
   if (ph === 'tally') { v.votes = G.votes; v.voteOrder = G.voteOrder; v.outId = G.result.outId; }
-  if (ph === 'explain') { v.order = G.order; v.spot = G.spot; }
   if (ph === 'vote') { v.voted = Object.keys(G.votes); v.myVote = G.votes[pid] || null; }
 
   if (ph === 'result') {
@@ -489,6 +474,7 @@ function savedGame() {
 function resumeHosting() {
   const s = savedGame(); if (!s) return;
   G = s.G;
+  if (G.phase === 'explain') G.phase = 'discuss';
   myId = G.hostId; sessionStorage.setItem('pid', myId);
   for (const p of G.players) { p.connected = p.id === myId; p.lastSeen = now(); }
   startHosting(true);
@@ -667,7 +653,7 @@ app.addEventListener('click', async e => {
     case 'start': act({ t: 'start' }); break;
     case 'answer': justPicked = b.dataset.id; act({ t: 'answer', target: b.dataset.id }); break;
     case 'vote': justPicked = b.dataset.id; act({ t: 'vote', target: b.dataset.id }); break;
-    case 'doneExplain': act({ t: 'doneExplain' }); break;
+    case 'startVote': act({ t: 'startVote' }); break;
     case 'skip': act({ t: 'skip' }); break;
     case 'ready': act({ t: 'ready' }); break;
     case 'next': act({ t: 'next' }); break;
